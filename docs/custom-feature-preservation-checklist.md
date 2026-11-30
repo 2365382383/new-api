@@ -666,7 +666,9 @@
   隔离，不能退回浏览器本地存储或复用任意用户任务。
 - 必须保留：Canvas 的 Responses、图片、编辑、音频、视频和任务 artifact 路径继续复用
   既有 relay/plugin 结算链；项目 CAS、引用保护、私有文件原子写入、运行归档/取消、
-  过期清理和 opaque-origin sandbox 行为保持。静态 `/canvas-app` 入口不得重新引入旧
+  过期清理和 opaque-origin sandbox 行为保持。视频轮询只由完成、失败或用户取消结束，
+  不设置固定次数/固定时长上限；刷新或重试继续查询已保存的 task ID，不重复提交任务。
+  静态 `/canvas-app` 入口不得重新引入旧
   FileServer 重定向循环或把 session Authorization 传给子应用。
 - 必须保留：当前嵌入式 Canvas 源码由 `infinite-canvas/**` 管理，包含 Agent 面板与本地
   Agent 连接、插件宿主与插件管理、媒体分组类型目录、图片/音频/视频文件上传、视频
