@@ -1,8 +1,6 @@
 package common
 
-import (
-	"strings"
-)
+import "strings"
 
 var (
 	// OpenAIResponseOnlyModels is a list of models that are only available for OpenAI responses.
@@ -64,19 +62,6 @@ func IsImageGenerationModel(modelName string) bool {
 		}
 	}
 	return false
-}
-
-// IsChannelImageGenerationModel keeps the legacy built-in model-name route
-// detection used by lower-level adaptors. User-facing catalogs use metadata.
-func IsChannelImageGenerationModel(channelType int, modelName string, modelMappings ...string) bool {
-	if len(modelMappings) > 0 {
-		mappedModel, _, err := ResolveModelMapping(modelName, modelMappings[0])
-		if err != nil {
-			return false
-		}
-		modelName = mappedModel
-	}
-	return IsImageGenerationModel(modelName)
 }
 
 func IsOpenAITextModel(modelName string) bool {

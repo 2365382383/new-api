@@ -21,31 +21,70 @@ func ResolveAbilityEndpointTypes(ability AbilityWithChannel, generation *jsplugi
 	if err != nil {
 		return nil
 	}
-	pluginEndpoints, pluginBound := resolvePluginEndpointTypes(ability, upstreamModel, generation)
-	if pluginBound || ability.ChannelType == constant.ChannelTypeTaskPlugin {
+	pluginEndpoints, pluginBound, taskPluginLoaded := resolvePluginEndpointTypes(ability, upstreamModel, generation)
+	if ability.ChannelType == constant.ChannelTypeTaskPlugin {
+		if advancedCustom != nil {
+			pluginEndpoints = mergeEndpointTypes(
+				advancedCustom.SupportedEndpointTypesForModel(ability.Model),
+				pluginEndpoints,
+			)
+		}
+		if len(pluginEndpoints) > 0 {
+			return pluginEndpoints
+		}
+		if taskPluginLoaded {
+			if pluginBound {
+				// A registered task plugin owns this model through its manifest,
+				// but declares no provider path for it. Keep the task channel's
+				// established default endpoint.
+				return common.GetEndpointTypesByChannelType(ability.ChannelType, upstreamModel)
+			}
+			return nil
+		}
+		// Without a loaded plugin there are no relay routes to inspect. Match
+		// the original channel-type fallback used by upstream.
+		return common.GetEndpointTypesByChannelType(ability.ChannelType, upstreamModel)
+	}
+	if pluginBound {
 		return pluginEndpoints
 	}
-	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model, ability.ChannelModelMapping)
+	return common.GetEndpointTypesByChannelType(ability.ChannelType, upstreamModel)
+}
+
+func mergeEndpointTypes(groups ...[]constant.EndpointType) []constant.EndpointType {
+	merged := make([]constant.EndpointType, 0)
+	for _, group := range groups {
+		for _, endpoint := range group {
+			if !slices.Contains(merged, endpoint) {
+				merged = append(merged, endpoint)
+			}
+		}
+	}
+	return merged
 }
 
 func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
 	return ResolveAbilityEndpointTypes(ability, jsplugin.DefaultRegistry.Generation(), advancedCustomConfigs[ability.ChannelId])
 }
 
-func resolvePricingPluginBindings(ability AbilityWithChannel, upstreamModel string, generation *jsplugin.RoutingGeneration) (string, map[string]bool) {
+func resolvePricingPluginBindings(ability AbilityWithChannel, upstreamModel string, generation *jsplugin.RoutingGeneration) (string, map[string]bool, bool) {
 	if generation == nil {
-		return "", nil
+		return "", nil, false
+	}
+	settings := dto.ChannelSettings{}
+	if ability.ChannelSetting != "" && common.UnmarshalJsonStr(ability.ChannelSetting, &settings) != nil {
+		return "", nil, false
+	}
+	taskPluginLoaded := false
+	if ability.ChannelType == constant.ChannelTypeTaskPlugin {
+		_, taskPluginLoaded = generation.Get(settings.TaskPluginKey)
 	}
 	declared, ok := generation.CanonicalModel(ability.Model)
 	if !ok {
 		declared, ok = generation.CanonicalModel(upstreamModel)
 	}
 	if !ok {
-		return "", nil
-	}
-	settings := dto.ChannelSettings{}
-	if ability.ChannelSetting != "" && common.UnmarshalJsonStr(ability.ChannelSetting, &settings) != nil {
-		return "", nil
+		return "", nil, taskPluginLoaded
 	}
 	bindings := settings.TaskPluginBindings()
 	eligible := make(map[string]bool)
@@ -59,13 +98,13 @@ func resolvePricingPluginBindings(ability AbilityWithChannel, upstreamModel stri
 			eligible[plugin.Meta.Key] = slices.Contains(plugin.Meta.ChannelTypes, ability.ChannelType)
 		}
 	}
-	return declared, eligible
+	return declared, eligible, taskPluginLoaded
 }
 
-func resolvePluginEndpointTypes(ability AbilityWithChannel, upstreamModel string, generation *jsplugin.RoutingGeneration) ([]constant.EndpointType, bool) {
-	declared, eligible := resolvePricingPluginBindings(ability, upstreamModel, generation)
+func resolvePluginEndpointTypes(ability AbilityWithChannel, upstreamModel string, generation *jsplugin.RoutingGeneration) ([]constant.EndpointType, bool, bool) {
+	declared, eligible, taskPluginLoaded := resolvePricingPluginBindings(ability, upstreamModel, generation)
 	if declared == "" {
-		return nil, false
+		return nil, false, taskPluginLoaded
 	}
 	endpoints := make([]constant.EndpointType, 0, 3)
 	bound := false
@@ -88,7 +127,7 @@ func resolvePluginEndpointTypes(ability AbilityWithChannel, upstreamModel string
 			}
 		}
 	}
-	return endpoints, bound
+	return endpoints, bound, taskPluginLoaded
 }
 
 // Public model metadata can name custom endpoints, but it cannot turn a

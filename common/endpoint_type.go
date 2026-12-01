@@ -2,17 +2,14 @@ package common
 
 import "github.com/QuantumNous/new-api/constant"
 
-// GetEndpointTypesByChannelType returns the endpoint types supported by a channel-model pair.
-func GetEndpointTypesByChannelType(channelType int, modelName string, modelMappings ...string) []constant.EndpointType {
-	// DeepSeek tool routing names serve only their corresponding endpoint.
+// GetEndpointTypesByChannelType 获取渠道最优先端点类型（所有的渠道都支持 OpenAI 端点）
+func GetEndpointTypesByChannelType(channelType int, modelName string) []constant.EndpointType {
+	// The DeepSeek Search and Fetch routing names serve only their endpoint.
 	switch modelName {
 	case constant.DeepSeekSearchModel:
 		return []constant.EndpointType{constant.EndpointTypeDeepSeekToolsSearch}
 	case constant.DeepSeekFetchModel:
 		return []constant.EndpointType{constant.EndpointTypeDeepSeekToolsFetch}
-	}
-	if IsChannelImageGenerationModel(channelType, modelName, modelMappings...) {
-		return []constant.EndpointType{constant.EndpointTypeImageGeneration}
 	}
 	var endpointTypes []constant.EndpointType
 	switch channelType {
@@ -63,6 +60,10 @@ func GetEndpointTypesByChannelType(channelType int, modelName string, modelMappi
 		} else {
 			endpointTypes = []constant.EndpointType{constant.EndpointTypeOpenAI}
 		}
+	}
+	if IsImageGenerationModel(modelName) {
+		// add to first
+		endpointTypes = append([]constant.EndpointType{constant.EndpointTypeImageGeneration}, endpointTypes...)
 	}
 	return endpointTypes
 }

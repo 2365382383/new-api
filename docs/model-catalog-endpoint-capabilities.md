@@ -24,7 +24,7 @@
 | `model/model_endpoint_migration.go` | 幂等迁移历史模型元数据；不改插件协议或计费选项。 |
 | `model/main.go` | 完成表迁移后调用一次历史公开键迁移。 |
 | `model/model_metadata_sync.go` | 拒绝在新公开元数据中写入内部协议名。 |
-| `common/model.go` | 映射公开图片名到上游能力，尊重配置的渠道排除规则。 |
+| `common/model.go` | 保留原作者全局图片模型名兜底；模型目录是否提供图片端点仍由持久化端点元数据决定。 |
 | `pkg/imagecapability/registry.go` | 继续加载图片能力文件，并提供配置版本用于缓存失效。 |
 | `dto/image_capability.go` | 统一 Playground 和广场输出的图片能力 DTO。 |
 | `service/image_capability.go` | Playground 只列出兼具路由与能力配置的图片模型。 |
@@ -38,7 +38,7 @@
 | `controller/user_models_test.go` | 用户可选端点按真实渠道输出的回归。 |
 | `controller/model_list_test.go` | 旧夹具补充真实渠道，保持计费模型列表回归有效。 |
 | `service/canvas_test.go` | 未声明图片元数据的模型不得出现在 Playground/画布目录。 |
-| `common/model_mapping_test.go` | 图片映射与配置排除规则回归。 |
+| `common/model_mapping_test.go` | 模型映射链、循环和自映射回归。 |
 | `pkg/imagecapability/defaults_test.go` | 全局图片参数与 OpenAI 尺寸映射回归。 |
 | `web/src/features/pricing/lib/__tests__/media-samples.test.ts` | 图片可选参数及视频创建/查询/内容示例回归。 |
 | `web/src/features/pricing/__tests__/model-details-api.test.tsx` | 用户切换媒体端点时参数表同步切换。 |
@@ -59,7 +59,7 @@
 | 阶段 | 状态 | 发现问题 | 修复动作与更新结果 |
 | --- | --- | --- | --- |
 | 0：梳理 | 完成 | 目录忽略映射/绑定；图片配置与插件协议分散；视频误用聊天示例。 | 明确插件负责路由、图片配置负责可选参数；按此划分后端与前端职责。 |
-| 1：后端 | 完成 | 旧图片模型名兜底覆盖排除规则；旧公开键与插件内部键混用；禁用渠道仍可能提供目录能力。 | 统一解析器、真实渠道筛选、旧键幂等迁移及受限查询；相关 Go 回归通过。 |
+| 1：后端 | 完成 | 旧公开键与插件内部键混用；禁用渠道仍可能提供目录能力。 | 统一解析器、真实渠道筛选、旧键幂等迁移及受限查询；相关 Go 回归通过。 |
 | 2：前端 | 完成 | 图片/视频参数为无来源的静态猜测；选择视频端点后仍可能显示聊天参数。 | 使用后端图片能力构造示例，视频采用创建/轮询/下载；静态限流逻辑保持不变，端点切换和 267 个相关测试用例通过。 |
 | 3：复审 | 完成 | 一项旧 Go 测试缺少渠道夹具；并发执行构建干扰根包测试。 | 补齐夹具，分开执行构建与全量 Go 回归，`go test ./...`、类型检查及生产构建通过；目标文件 lint 无错误。 |
 

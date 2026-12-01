@@ -383,7 +383,7 @@ func updatePricing() {
 			keys = make([]string, 0)
 		}
 		if upstream, _, mappingErr := common.ResolveModelMapping(ability.Model, ability.ChannelModelMapping); mappingErr == nil && !(ability.ChannelType == constant.ChannelTypeAdvancedCustom && advancedCustomConfigs[ability.ChannelId] != nil) {
-			_, eligible := resolvePricingPluginBindings(ability, upstream, pluginGeneration)
+			_, eligible, _ := resolvePricingPluginBindings(ability, upstream, pluginGeneration)
 			for key, allowed := range eligible {
 				if allowed && !slices.Contains(keys, key) {
 					keys = append(keys, key)
