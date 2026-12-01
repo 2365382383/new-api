@@ -18,42 +18,32 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import {
-  convertDetectedLanguage,
-  INTERFACE_LANGUAGE_OPTIONS,
-  toIntlLocale,
-} from './languages'
+import { convertDetectedLanguage } from './languages'
 
 describe('convertDetectedLanguage', () => {
   test('maps browser BCP-47 Chinese tags onto interface codes', () => {
-    expect(convertDetectedLanguage('zh-TW')).toBe('zh-TW')
-    expect(convertDetectedLanguage('zh-HK')).toBe('zh-TW')
-    expect(convertDetectedLanguage('zh-MO')).toBe('zh-TW')
-    expect(convertDetectedLanguage('zh-Hant-TW')).toBe('zh-TW')
-    expect(convertDetectedLanguage('zh')).toBe('zh-CN')
-    expect(convertDetectedLanguage('zh-CN')).toBe('zh-CN')
-    expect(convertDetectedLanguage('zh-Hans')).toBe('zh-CN')
-    expect(convertDetectedLanguage('zh_Hant')).toBe('zh-TW')
+    expect(convertDetectedLanguage('zh-TW')).toBe('zhTW')
+    expect(convertDetectedLanguage('zh-HK')).toBe('zhTW')
+    expect(convertDetectedLanguage('zh-MO')).toBe('zhTW')
+    expect(convertDetectedLanguage('zh-Hant-TW')).toBe('zhTW')
+    expect(convertDetectedLanguage('zh')).toBe('zhCN')
+    expect(convertDetectedLanguage('zh-CN')).toBe('zhCN')
+    expect(convertDetectedLanguage('zh-Hans')).toBe('zhCN')
   })
 
   test('keeps already-normalized interface codes stable (localStorage round-trip)', () => {
-    for (const { code } of INTERFACE_LANGUAGE_OPTIONS) {
-      expect(convertDetectedLanguage(code)).toBe(code)
-    }
-    expect(convertDetectedLanguage('zhTW')).toBe('zh-TW')
-    expect(convertDetectedLanguage('zhCN')).toBe('zh-CN')
+    // i18next caches `zhTW`/`zhCN` (the supportedLngs codes) to localStorage,
+    // and the detector runs this converter on the cached value at every page
+    // load — if `zhTW` does not survive the round-trip, a user who picked
+    // Traditional Chinese is flipped to Simplified on the next load and the
+    // cache is overwritten, making the flip permanent.
+    expect(convertDetectedLanguage('zhTW')).toBe('zhTW')
+    expect(convertDetectedLanguage('zhCN')).toBe('zhCN')
   })
 
-  test('normalizes regional languages to the supported interface codes', () => {
+  test('passes non-Chinese values through unchanged', () => {
     expect(convertDetectedLanguage('en')).toBe('en')
-    expect(convertDetectedLanguage('fr-FR')).toBe('fr')
+    expect(convertDetectedLanguage('fr-FR')).toBe('fr-FR')
     expect(convertDetectedLanguage('ja')).toBe('ja')
-    expect(convertDetectedLanguage('unknown')).toBe('en')
-  })
-
-  test('keeps legacy Chinese values safe for Intl formatters', () => {
-    expect(toIntlLocale('zhTW')).toBe('zh-TW')
-    expect(toIntlLocale('zhCN')).toBe('zh-CN')
-    expect(toIntlLocale(['zhTW', 'en-US'])).toEqual(['zh-TW', 'en-US'])
   })
 })

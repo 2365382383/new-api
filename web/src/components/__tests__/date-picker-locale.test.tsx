@@ -48,8 +48,8 @@ afterEach(async () => {
   await act(() => i18next.changeLanguage('en'))
 })
 
-test('uses Chinese calendar locales for zh-CN and zh-TW in both date pickers', async () => {
-  await setInterfaceLanguage('zh-CN')
+test('uses Chinese calendar locales for zhCN and zhTW in both date pickers', async () => {
+  await setInterfaceLanguage('zhCN')
   const datePicker = render(
     <DatePicker selected={selected} onSelect={() => undefined} />
   )
@@ -62,7 +62,7 @@ test('uses Chinese calendar locales for zh-CN and zh-TW in both date pickers', a
   expect(await openCalendar()).toHaveTextContent('zh-CN')
   dateTimePicker.unmount()
 
-  await setInterfaceLanguage('zh-TW')
+  await setInterfaceLanguage('zhTW')
   render(<DatePicker selected={selected} onSelect={() => undefined} />)
   expect(await openCalendar()).toHaveTextContent('zh-TW')
 })

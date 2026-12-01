@@ -49,7 +49,7 @@
 | Quota notifications | `db10c428`, `71bfa129`, `a4a43c99` | IP logging default, balance-based thresholds, notify-limiter enforcement | `service/quota.go`, user settings UI | Merge with auth/cache changes |
 | Subscription billing | `3c7df8f5`, `46423a16`, `3219bde1`, `460b36a8`, `3eb2c6ed`, `1779060b`, `525ecf72` | Applicable groups, mixed subscription/wallet settlement, strict fallback, full plan names | `model/subscription.go`, `service/task_billing.go`, subscription and wallet UI | Merge with upstream session cache changes |
 | User administration and registration | `bca83882`, `693494a0`, `8aaede90`, `8ccd7a17`, `393aec79` | Override groups, ID search, last-used time, source-aware registration group policy | `controller/user.go`, `controller/oauth.go`, `model/user.go`, user UI | Merge into new authentication paths |
-| Locale normalization | `5832779f`, `ea08ee94` | Standard interface locale codes and valid `Intl` locales | `web/src/i18n`, `web/src/lib` | Move and preserve |
+| Locale normalization | `5832779f`, `ea08ee94` | Valid `Intl` locale conversion; the later standard-code switch was retired to preserve upstream `zhCN`/`zhTW` runtime codes | `web/src/i18n`, `web/src/lib` | Preserve conversion, restore upstream codes |
 | Rankings | `f3236ab4`, `705070a8`, `3642fd14` | Local calendar boundaries, administrator-only access, yesterday period | `service/rankings.go`, `web/src/features/rankings` | Move and preserve |
 | Resizable tables | `e079ae13` | Resizable columns fill available width without breaking action sizing | `web/src/components/data-table` | Combine with upstream action-width fix |
 | Classic build compatibility | `cd2f8814` | No runtime behavior; only supports retired Classic build | None | Retire with Classic |
@@ -147,7 +147,7 @@ Disposition labels are planning requirements and must be confirmed against the f
 - `[Move/Merge]` `250bde67` fix: filter performance metrics by visible groups
 - `[Move/Merge]` `2dab0f32` fix: show selected group prices in pricing
 - `[Move/Merge]` `5832779f` fix: normalize interface locales for Intl formatting
-- `[Move/Merge]` `ea08ee94` fix: use standard interface locale codes
+- `[Retired]` `ea08ee94` fix: use standard interface locale codes; restored the upstream `zhCN`/`zhTW` runtime codes
 - `[Move/Merge]` `b415a3f1` fix: constrain wallet subscription panel height
 - `[Preserve]` `0c315d4a` fix: repair docker publish workflow
 - `[Merge]` `cb7ad647` fix: preserve responses cache creation usage
@@ -203,7 +203,7 @@ The final index contains no path under `web/classic` or `web/default`. The inter
 | `web/classic/src/components/topup/index.jsx` | `web/src/features/wallet/index.tsx`. |
 | `web/classic/src/helpers/paymentReturn.js` | `web/src/features/wallet/lib/payment-return.ts`. |
 | `web/classic/src/helpers/index.js` | Retired Classic-only barrel; payment-return behavior was migrated explicitly. |
-| `web/classic/src/i18n/locales/{en,fr,ja,ru,vi,zh-CN,zh-TW,zh}.json` | `web/src/i18n/locales`; standard `zh-CN` and `zh-TW` runtime codes remain normalized by `web/src/i18n/languages.ts`. |
+| `web/classic/src/i18n/locales/{en,fr,ja,ru,vi,zh-CN,zh-TW,zh}.json` | `web/src/i18n/locales`; i18next uses the upstream `zhCN`/`zhTW` runtime codes, while `web/src/i18n/languages.ts` converts browser labels and `Intl` inputs at their boundaries. |
 | `web/classic/src/pages/Setting/Model/SettingGlobalModel.jsx` | `web/src/features/system-settings/models/global-settings-card.tsx`. |
 | `web/classic/src/pages/Setting/Operation/SettingsCreditLimit.jsx` | `web/src/features/system-settings/general/quota-settings-section.tsx`. |
 | `web/classic/src/pages/Setting/Payment/SettingsGeneralPayment.jsx` | `web/src/features/system-settings/integrations/payment-settings-section.tsx`. |

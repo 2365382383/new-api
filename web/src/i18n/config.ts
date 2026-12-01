@@ -31,12 +31,12 @@ import zhCN from './locales/zh.json'
 
 export const resources = {
   en,
-  'zh-CN': zhCN,
+  zhCN,
   fr,
   ru,
   ja,
   vi,
-  'zh-TW': zhTW,
+  zhTW,
 } as const
 
 i18n
@@ -45,7 +45,7 @@ i18n
   .init({
     resources,
     fallbackLng: 'en',
-    supportedLngs: ['en', 'zh-CN', 'fr', 'ru', 'ja', 'vi', 'zh-TW'],
+    supportedLngs: ['en', 'zhCN', 'fr', 'ru', 'ja', 'vi', 'zhTW'],
     load: 'currentOnly',
     nsSeparator: false, // Allow literal colons in keys (e.g., URLs, labels)
     debug: import.meta.env.DEV,
@@ -55,8 +55,8 @@ i18n
     detection: {
       order: ['localStorage', 'navigator'],
       caches: ['localStorage'],
-      // Browsers may report non-exact codes such as zh-Hant or fr-FR; map them
-      // onto the standard interface language codes used by resources.
+      // Browsers report `zh-CN`/`zh-TW`/`zh`; map them onto our `zhCN`/`zhTW`
+      // codes (non-Chinese codes pass through for normal supportedLngs matching).
       convertDetectedLanguage,
     },
   })

@@ -50,9 +50,9 @@ const detail: SensitiveWordRuleDetail = {
 test('renders localized selected values in the table and editor', async () => {
   const i18n = createInstance()
   await i18n.init({
-    lng: 'zh-CN',
+    lng: 'zhCN',
     fallbackLng: 'en',
-    resources: { 'zh-CN': zh, en },
+    resources: { zhCN: zh, en },
     keySeparator: false,
     interpolation: { escapeValue: false },
   })

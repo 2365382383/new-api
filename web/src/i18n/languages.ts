@@ -17,64 +17,73 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 export const INTERFACE_LANGUAGE_OPTIONS = [
-  { code: 'zh-CN', label: '简体中文' },
+  { code: 'zhCN', label: '简体中文' },
   { code: 'en', label: 'English' },
   { code: 'fr', label: 'Français' },
   { code: 'ru', label: 'Русский' },
   { code: 'ja', label: '日本語' },
   { code: 'vi', label: 'Tiếng Việt' },
-  { code: 'zh-TW', label: '繁體中文' },
+  { code: 'zhTW', label: '繁體中文' },
 ] as const
 
 export type InterfaceLanguageCode =
   (typeof INTERFACE_LANGUAGE_OPTIONS)[number]['code']
 
-function normalizeChineseLocale(value: string): 'zh-CN' | 'zh-TW' | undefined {
-  const normalized = value.trim().replaceAll('_', '-').toLowerCase()
-  if (
-    normalized === 'zh-tw' ||
-    normalized === 'zh-hk' ||
-    normalized === 'zh-mo' ||
-    normalized === 'zhtw' ||
-    normalized.startsWith('zh-hant')
-  ) {
-    return 'zh-TW'
-  }
-  if (
-    normalized === 'zh' ||
-    normalized === 'zh-cn' ||
-    normalized === 'zh-hans' ||
-    normalized === 'zhcn' ||
-    normalized.startsWith('zh-hans')
-  ) {
-    return 'zh-CN'
-  }
-  return undefined
-}
-
 export function normalizeInterfaceLanguage(value?: string | null): string {
   if (!value) return 'en'
 
-  const chineseLocale = normalizeChineseLocale(value)
-  if (chineseLocale) return chineseLocale
+  let normalized = value.trim().replaceAll('_', '-').toLowerCase()
+  if (
+    value === 'zh-TW' ||
+    value === 'zh-HK' ||
+    value === 'zh-MO' ||
+    value === 'zhTW'
+  ) {
+    normalized = 'zhTW'
+  }
+  if (value === 'zh-CN' || value === 'zh-Hans' || value === 'zhCN') {
+    normalized = 'zhCN'
+  }
 
-  const normalized = value.trim().replaceAll('_', '-').toLowerCase()
-  const exact = INTERFACE_LANGUAGE_OPTIONS.find(
-    (lang) => lang.code.toLowerCase() === normalized
-  )
-  if (exact) return exact.code
-
-  const baseLanguage = normalized.split('-')[0]
-  const base = INTERFACE_LANGUAGE_OPTIONS.find(
-    (lang) => lang.code.toLowerCase() === baseLanguage
-  )
-  return base?.code ?? 'en'
+  return INTERFACE_LANGUAGE_OPTIONS.some((lang) => lang.code === normalized)
+    ? normalized
+    : 'en'
 }
 
+/**
+ * Map a browser-detected locale onto the interface language codes this project
+ * uses with i18next (`zhCN` / `zhTW`).
+ *
+ * Browsers report standard BCP-47 tags (`zh-CN`, `zh-TW`, `zh-Hant`, `zh`, ...),
+ * but `supportedLngs`/resources use the non-standard camelCase codes, so without
+ * this mapping a Chinese browser would never match and fall back to English.
+ * Non-Chinese codes are returned unchanged so i18next's own `supportedLngs`
+ * matching still applies (e.g. `fr-FR` -> `fr`, `ja` -> `ja`).
+ */
 export function convertDetectedLanguage(value: string): string {
-  return normalizeInterfaceLanguage(value)
+  const lower = value.trim().replaceAll('_', '-').toLowerCase()
+  if (!lower.startsWith('zh')) return value
+  if (
+    lower === 'zhtw' ||
+    lower === 'zh-tw' ||
+    lower === 'zh-hk' ||
+    lower === 'zh-mo' ||
+    lower.startsWith('zh-hant')
+  ) {
+    return 'zhTW'
+  }
+  return 'zhCN'
 }
 
+/**
+ * Convert an interface language code (the values i18next uses, such as `zhCN` /
+ * `zhTW`) into a valid BCP-47 locale tag that the `Intl.*` APIs accept.
+ *
+ * `new Intl.NumberFormat('zhCN')` throws `RangeError: Invalid language tag`, so
+ * any locale derived from `i18n.language` / `i18n.resolvedLanguage` MUST be run
+ * through this before it reaches an `Intl` constructor. Unknown values fall back
+ * to `undefined`, which makes `Intl` use the runtime default locale.
+ */
 export function toIntlLocale(
   value?: Intl.LocalesArgument | null
 ): Intl.LocalesArgument | undefined {
@@ -92,10 +101,16 @@ export function toIntlLocale(
   }
 
   const locale = value.trim().replaceAll('_', '-')
-  const normalized = normalizeChineseLocale(locale) ?? locale
+  const lower = locale.toLowerCase()
+  if (lower === 'zhcn' || lower === 'zh-cn' || lower === 'zh-hans') {
+    return 'zh-CN'
+  }
+  if (lower === 'zhtw' || lower === 'zh-tw' || lower === 'zh-hant') {
+    return 'zh-TW'
+  }
 
   try {
-    return Intl.getCanonicalLocales(normalized)[0] ?? undefined
+    return Intl.getCanonicalLocales(locale)[0] ?? undefined
   } catch {
     return undefined
   }
