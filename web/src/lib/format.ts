@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { toIntlLocale } from '@/i18n/languages'
 import dayjs from '@/lib/dayjs'
 
 import {
@@ -58,9 +57,9 @@ export function formatNumber(
   locales?: Intl.LocalesArgument
 ): string {
   if (value == null || Number.isNaN(value as number)) return '-'
-  return Intl.NumberFormat(toIntlLocale(locales), {
-    maximumFractionDigits: 2,
-  }).format(value as number)
+  return Intl.NumberFormat(locales, { maximumFractionDigits: 2 }).format(
+    value as number
+  )
 }
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -84,7 +83,7 @@ export function formatCompactNumber(
   locales?: Intl.LocalesArgument
 ): string {
   if (value == null || Number.isNaN(value as number)) return '-'
-  return Intl.NumberFormat(toIntlLocale(locales), {
+  return Intl.NumberFormat(locales, {
     notation: 'compact',
     maximumFractionDigits: 1,
   }).format(value as number)
@@ -234,7 +233,7 @@ export function formatTimestampRelative(
   const ms = unit === 'seconds' ? timestamp * 1000 : timestamp
   const diffSeconds = Math.round((ms - Date.now()) / 1000)
   const absSeconds = Math.abs(diffSeconds)
-  const formatter = new Intl.RelativeTimeFormat(toIntlLocale(locales), {
+  const formatter = new Intl.RelativeTimeFormat(locales, {
     numeric: 'always',
   })
 

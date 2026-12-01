@@ -84,33 +84,18 @@ export function convertDetectedLanguage(value: string): string {
  * through this before it reaches an `Intl` constructor. Unknown values fall back
  * to `undefined`, which makes `Intl` use the runtime default locale.
  */
-export function toIntlLocale(
-  value?: Intl.LocalesArgument | null
-): Intl.LocalesArgument | undefined {
+export function toIntlLocale(value?: string | null): string | undefined {
   if (!value) return undefined
-
-  if (Array.isArray(value)) {
-    const locales = value
-      .map((locale) => toIntlLocale(locale))
-      .filter((locale): locale is string | Intl.Locale => Boolean(locale))
-    return locales.length > 0 ? locales : undefined
+  switch (value) {
+    case 'zhCN':
+      return 'zh-CN'
+    case 'zhTW':
+      return 'zh-TW'
+    default:
+      break
   }
-
-  if (typeof value !== 'string') {
-    return value
-  }
-
-  const locale = value.trim().replaceAll('_', '-')
-  const lower = locale.toLowerCase()
-  if (lower === 'zhcn' || lower === 'zh-cn' || lower === 'zh-hans') {
-    return 'zh-CN'
-  }
-  if (lower === 'zhtw' || lower === 'zh-tw' || lower === 'zh-hant') {
-    return 'zh-TW'
-  }
-
   try {
-    return Intl.getCanonicalLocales(locale)[0] ?? undefined
+    return Intl.getCanonicalLocales(value)[0]
   } catch {
     return undefined
   }
