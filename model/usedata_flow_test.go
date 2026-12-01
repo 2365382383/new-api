@@ -1,10 +1,13 @@
 package model
 
 import (
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func seedFlowQuotaData(t *testing.T, quotaData QuotaData) {
@@ -190,4 +193,94 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 	require.Equal(t, 60, rows[0].TokenUsed)
 	require.Equal(t, "default", rows[1].UseGroup)
 	require.EqualValues(t, 25, rows[1].Quota)
+}
+
+func TestSaveQuotaDataCacheDoesNotBlockConcurrentAggregation(t *testing.T) {
+	truncateTables(t)
+	CacheQuotaDataLock.Lock()
+	CacheQuotaData = make(map[string]*QuotaData)
+	CacheQuotaDataLock.Unlock()
+
+	LogQuotaData(QuotaDataLogParams{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: 3661,
+		Quota:     100,
+	})
+	LogQuotaData(QuotaDataLogParams{
+		UserID:    1,
+		Username:  "alice",
+		ModelName: "gpt-a",
+		CreatedAt: 3700,
+		Quota:     25,
+	})
+
+	queryStarted := make(chan struct{})
+	releaseQuery := make(chan struct{})
+	var blockQuery sync.Once
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(releaseQuery) })
+	}
+	defer release()
+	const callbackName = "test:block_quota_data_flush"
+	require.NoError(t, DB.Callback().Query().Before("gorm:query").Register(callbackName, func(*gorm.DB) {
+		blockQuery.Do(func() {
+			close(queryStarted)
+			<-releaseQuery
+		})
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, DB.Callback().Query().Remove(callbackName))
+	})
+
+	saveDone := make(chan struct{})
+	go func() {
+		SaveQuotaDataCache()
+		close(saveDone)
+	}()
+	select {
+	case <-queryStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("quota data flush did not reach the database")
+	}
+
+	aggregationDone := make(chan struct{})
+	go func() {
+		LogQuotaData(QuotaDataLogParams{
+			UserID:    2,
+			Username:  "bob",
+			ModelName: "gpt-b",
+			CreatedAt: 3700,
+			Quota:     50,
+		})
+		close(aggregationDone)
+	}()
+	select {
+	case <-aggregationDone:
+	case <-time.After(5 * time.Second):
+		release()
+		<-saveDone
+		t.Fatal("quota data aggregation waited for the database flush")
+	}
+
+	release()
+	select {
+	case <-saveDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("quota data flush did not finish after releasing the database query")
+	}
+
+	var rows []QuotaData
+	require.NoError(t, DB.Order("user_id").Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, 1, rows[0].UserID)
+	require.EqualValues(t, 125, rows[0].Quota)
+
+	SaveQuotaDataCache()
+	require.NoError(t, DB.Order("user_id").Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Equal(t, 2, rows[1].UserID)
+	require.EqualValues(t, 50, rows[1].Quota)
 }
