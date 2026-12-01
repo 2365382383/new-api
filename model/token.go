@@ -42,12 +42,6 @@ func (token *Token) syncQuotaRawFields() {
 	token.UsedQuotaRaw = strconv.FormatInt(token.UsedQuota, 10)
 }
 
-func (token *Token) SyncQuotaRawFields() {
-	if token != nil {
-		token.syncQuotaRawFields()
-	}
-}
-
 func (token *Token) AfterFind(_ *gorm.DB) error {
 	token.syncQuotaRawFields()
 	return nil

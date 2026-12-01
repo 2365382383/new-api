@@ -1687,13 +1687,6 @@ func refundSubscriptionPreConsumeTx(tx *gorm.DB, requestId string) error {
 	return tx.Save(&record).Error
 }
 
-func RefundSubscriptionPreConsumeTx(tx *gorm.DB, requestId string) error {
-	if tx == nil || strings.TrimSpace(requestId) == "" {
-		return errors.New("invalid subscription refund")
-	}
-	return refundSubscriptionPreConsumeTx(tx, requestId)
-}
-
 // ResetDueSubscriptions resets subscriptions whose next_reset_time has passed.
 func ResetDueSubscriptions(limit int) (int, error) {
 	if limit <= 0 {

@@ -106,19 +106,6 @@ type CanvasUserSetting struct {
 
 func ValidCanvasID(id string) bool { return canvasIDPattern.MatchString(id) }
 
-func CanvasMetadataEndpoints(names []string) (map[string]map[string]common.EndpointInfo, error) {
-	var records []Model
-	if err := DB.Find(&records).Error; err != nil {
-		return nil, err
-	}
-	resolved := resolveModelMetadata(records, names)
-	result := make(map[string]map[string]common.EndpointInfo, len(resolved))
-	for name, metadata := range resolved {
-		result[name] = catalogMetadataEndpoints(metadata.Endpoints)
-	}
-	return result, nil
-}
-
 func ListUnreferencedCanvasAssets(cutoff int64) ([]CanvasAsset, error) {
 	var assets []CanvasAsset
 	refs := DB.Model(&CanvasProjectAssetRef{}).Select("1").Where("canvas_project_asset_refs.user_id = canvas_assets.user_id AND canvas_project_asset_refs.asset_id = canvas_assets.asset_id")

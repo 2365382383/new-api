@@ -98,14 +98,6 @@ func GetGroupRatioCopy() map[string]float64 {
 	return groupRatioMap.ReadAll()
 }
 
-func GetGroupDescription(name string) (string, bool) {
-	return GetGroupRatioSetting().GroupDescriptions.Get(name)
-}
-
-func GetGroupDescriptionsCopy() map[string]string {
-	return GetGroupRatioSetting().GroupDescriptions.ReadAll()
-}
-
 func GetGroupTypesCopy() map[string]GroupTypeInfo {
 	setting := GetGroupRatioSetting()
 	groupTypeOptionsMutex.RLock()
