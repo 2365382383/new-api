@@ -1,9 +1,9 @@
 package model
 
 import (
-	"sync"
+	"os"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
@@ -135,152 +135,135 @@ func TestGetFlowQuotaDataUsesQuotaDataRoleSpecificDimensions(t *testing.T) {
 	require.EqualValues(t, 175, selfRows[0].Quota)
 }
 
-func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
+func TestRecomputeQuotaDataFromLogsReplacesWindowIdempotently(t *testing.T) {
 	truncateTables(t)
-	CacheQuotaDataLock.Lock()
-	CacheQuotaData = make(map[string]*QuotaData)
-	CacheQuotaDataLock.Unlock()
+	require.NoError(t, DB.Create(&QuotaData{
+		UserID: 9, Username: "outside", ModelName: "old-model", CreatedAt: 20000,
+		Count: 1, Quota: 9, TokenUsed: 9,
+	}).Error)
+	require.NoError(t, DB.Create(&QuotaData{
+		UserID: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 3600,
+		UseGroup: "vip", TokenID: 11, ChannelID: 1, NodeName: "node-a",
+		Count: 99, Quota: 999, TokenUsed: 999,
+	}).Error)
 
-	LogQuotaData(QuotaDataLogParams{
-		UserID:    1,
-		Username:  "alice",
-		ModelName: "gpt-a",
-		CreatedAt: 3661,
-		UseGroup:  "vip",
-		TokenID:   11,
-		ChannelID: 1,
-		NodeName:  "node-a",
-		Quota:     100,
-		TokenUsed: 40,
-	})
-	LogQuotaData(QuotaDataLogParams{
-		UserID:    1,
-		Username:  "alice",
-		ModelName: "gpt-a",
-		CreatedAt: 3700,
-		UseGroup:  "vip",
-		TokenID:   11,
-		ChannelID: 1,
-		NodeName:  "node-a",
-		Quota:     50,
-		TokenUsed: 20,
-	})
-	LogQuotaData(QuotaDataLogParams{
-		UserID:    1,
-		Username:  "alice",
-		ModelName: "gpt-a",
-		CreatedAt: 3700,
-		UseGroup:  "default",
-		TokenID:   11,
-		ChannelID: 1,
-		NodeName:  "node-a",
-		Quota:     25,
-		TokenUsed: 10,
-	})
+	logs := []Log{
+		{
+			UserId: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 3661,
+			Type: LogTypeConsume, Quota: 100, PromptTokens: 40, TokenId: 11,
+			ChannelId: 1, Group: "vip", NodeName: "node-a",
+			Other: `{"cache_tokens":30,"cache_write_tokens":10}`,
+		},
+		{
+			UserId: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 3700,
+			Type: LogTypeConsume, Quota: 50, PromptTokens: 20, TokenId: 11,
+			ChannelId: 1, Group: "vip", NodeName: "node-a",
+			Other: `{"cache_tokens":5,"cache_write_tokens":2}`,
+		},
+		{
+			UserId: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 4000,
+			Type: LogTypeConsume, Quota: 25, PromptTokens: 10, TokenId: 11,
+			ChannelId: 1, Group: "default", NodeName: "node-a",
+		},
+		{
+			UserId: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 3700,
+			Type: LogTypeRefund, Quota: 20, TokenId: 11, ChannelId: 1,
+			Group: "vip", NodeName: "node-a",
+		},
+		{
+			UserId: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 10801,
+			Type: LogTypeConsume, Quota: 77, Group: "outside", NodeName: "node-b",
+		},
+	}
+	require.NoError(t, LOG_DB.Create(&logs).Error)
 
-	SaveQuotaDataCache()
+	_, err := RecomputeQuotaDataWindow(3600, 10800)
+	require.NoError(t, err)
+	_, err = RecomputeQuotaDataWindow(3600, 10800)
+	require.NoError(t, err)
 
 	var rows []QuotaData
-	require.NoError(t, DB.Order("quota DESC").Find(&rows).Error)
-	require.Len(t, rows, 2)
-	require.Equal(t, int64(3600), rows[0].CreatedAt)
-	require.Equal(t, "vip", rows[0].UseGroup)
-	require.Equal(t, 11, rows[0].TokenID)
-	require.Equal(t, 1, rows[0].ChannelID)
-	require.Equal(t, "node-a", rows[0].NodeName)
-	require.Equal(t, 2, rows[0].Count)
-	require.EqualValues(t, 150, rows[0].Quota)
-	require.Equal(t, 60, rows[0].TokenUsed)
+	require.NoError(t, DB.Order("created_at asc, quota desc").Find(&rows).Error)
+	require.Len(t, rows, 3)
+	vip := rows[0]
+	require.Equal(t, int64(3600), vip.CreatedAt)
+	require.Equal(t, "vip", vip.UseGroup)
+	require.Equal(t, "node-a", vip.NodeName)
+	require.Equal(t, 2, vip.Count)
+	require.EqualValues(t, 130, vip.Quota)
+	require.Equal(t, 60, vip.TokenUsed)
+	require.EqualValues(t, 35, vip.CacheReadTokens)
+	require.EqualValues(t, 12, vip.CacheCreationTokens)
+
 	require.Equal(t, "default", rows[1].UseGroup)
+	require.Equal(t, 1, rows[1].Count)
 	require.EqualValues(t, 25, rows[1].Quota)
+
+	require.Equal(t, int64(20000), rows[2].CreatedAt)
+	require.EqualValues(t, 9, rows[2].Quota)
 }
 
-func TestSaveQuotaDataCacheDoesNotBlockConcurrentAggregation(t *testing.T) {
-	truncateTables(t)
-	CacheQuotaDataLock.Lock()
-	CacheQuotaData = make(map[string]*QuotaData)
-	CacheQuotaDataLock.Unlock()
+func TestRecomputeQuotaDataDatabaseMatrix(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		env    string
+		dbType common.DatabaseType
+	}{
+		{name: "sqlite", dbType: common.DatabaseTypeSQLite},
+		{name: "mysql", env: "TEST_MYSQL_DSN", dbType: common.DatabaseTypeMySQL},
+		{name: "postgres", env: "TEST_POSTGRES_DSN", dbType: common.DatabaseTypePostgreSQL},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if testCase.env != "" && strings.TrimSpace(os.Getenv(testCase.env)) == "" {
+				t.Skip(testCase.env + " is not configured")
+			}
+			var db *gorm.DB
+			if testCase.name == "sqlite" {
+				db = DB
+				require.NoError(t, db.Where("1 = 1").Delete(&Log{}).Error)
+				require.NoError(t, db.Where("1 = 1").Delete(&QuotaData{}).Error)
+			} else {
+				db = openIsolatedUsageLogIndexTestDB(t, testCase.name, os.Getenv(testCase.env))
+			}
+			require.NoError(t, db.AutoMigrate(&Log{}, &QuotaData{}))
 
-	LogQuotaData(QuotaDataLogParams{
-		UserID:    1,
-		Username:  "alice",
-		ModelName: "gpt-a",
-		CreatedAt: 3661,
-		Quota:     100,
-	})
-	LogQuotaData(QuotaDataLogParams{
-		UserID:    1,
-		Username:  "alice",
-		ModelName: "gpt-a",
-		CreatedAt: 3700,
-		Quota:     25,
-	})
+			previousDB, previousLogDB := DB, LOG_DB
+			previousMainType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
+			DB, LOG_DB = db, db
+			common.SetDatabaseTypes(testCase.dbType, testCase.dbType)
+			initCol()
+			t.Cleanup(func() {
+				DB, LOG_DB = previousDB, previousLogDB
+				common.SetDatabaseTypes(previousMainType, previousLogType)
+				initCol()
+			})
 
-	queryStarted := make(chan struct{})
-	releaseQuery := make(chan struct{})
-	var blockQuery sync.Once
-	var releaseOnce sync.Once
-	release := func() {
-		releaseOnce.Do(func() { close(releaseQuery) })
-	}
-	defer release()
-	const callbackName = "test:block_quota_data_flush"
-	require.NoError(t, DB.Callback().Query().Before("gorm:query").Register(callbackName, func(*gorm.DB) {
-		blockQuery.Do(func() {
-			close(queryStarted)
-			<-releaseQuery
+			require.NoError(t, db.Create(&Log{
+				UserId: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 3661,
+				Type: LogTypeConsume, Quota: 125, PromptTokens: 50, TokenId: 11,
+				ChannelId: 1, Group: "vip", NodeName: "node-a",
+				Other: `{"cache_tokens":35,"cache_write_tokens":12}`,
+			}).Error)
+			require.NoError(t, db.Create(&QuotaData{
+				UserID: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: 3600,
+				UseGroup: "vip", TokenID: 11, ChannelID: 1, NodeName: "node-a",
+				Count: 99, Quota: 999,
+			}).Error)
+
+			_, err := RecomputeQuotaDataWindow(3600, 7200)
+			require.NoError(t, err)
+			_, err = RecomputeQuotaDataWindow(3600, 7200)
+			require.NoError(t, err)
+
+			var rows []QuotaData
+			require.NoError(t, db.Find(&rows).Error)
+			require.Len(t, rows, 1)
+			require.Equal(t, 1, rows[0].Count)
+			require.EqualValues(t, 125, rows[0].Quota)
+			require.Equal(t, 50, rows[0].TokenUsed)
+			require.EqualValues(t, 35, rows[0].CacheReadTokens)
+			require.EqualValues(t, 12, rows[0].CacheCreationTokens)
+			require.Equal(t, "node-a", rows[0].NodeName)
 		})
-	}))
-	t.Cleanup(func() {
-		require.NoError(t, DB.Callback().Query().Remove(callbackName))
-	})
-
-	saveDone := make(chan struct{})
-	go func() {
-		SaveQuotaDataCache()
-		close(saveDone)
-	}()
-	select {
-	case <-queryStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("quota data flush did not reach the database")
 	}
-
-	aggregationDone := make(chan struct{})
-	go func() {
-		LogQuotaData(QuotaDataLogParams{
-			UserID:    2,
-			Username:  "bob",
-			ModelName: "gpt-b",
-			CreatedAt: 3700,
-			Quota:     50,
-		})
-		close(aggregationDone)
-	}()
-	select {
-	case <-aggregationDone:
-	case <-time.After(5 * time.Second):
-		release()
-		<-saveDone
-		t.Fatal("quota data aggregation waited for the database flush")
-	}
-
-	release()
-	select {
-	case <-saveDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("quota data flush did not finish after releasing the database query")
-	}
-
-	var rows []QuotaData
-	require.NoError(t, DB.Order("user_id").Find(&rows).Error)
-	require.Len(t, rows, 1)
-	require.Equal(t, 1, rows[0].UserID)
-	require.EqualValues(t, 125, rows[0].Quota)
-
-	SaveQuotaDataCache()
-	require.NoError(t, DB.Order("user_id").Find(&rows).Error)
-	require.Len(t, rows, 2)
-	require.Equal(t, 2, rows[1].UserID)
-	require.EqualValues(t, 50, rows[1].Quota)
 }

@@ -77,6 +77,7 @@ type Log struct {
 	ChannelName       string `json:"channel_name" gorm:"->"`
 	TokenId           int    `json:"token_id" gorm:"default:0;index"`
 	Group             string `json:"group" gorm:"index"`
+	NodeName          string `json:"-" gorm:"column:node_name;size:64;default:''"`
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
@@ -396,6 +397,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UseTime:          params.UseTimeSeconds,
 		IsStream:         params.IsStream,
 		Group:            params.Group,
+		NodeName:         common.NodeName,
 		Ip: func() string {
 			if needRecordIp {
 				return c.ClientIP()
@@ -409,29 +411,6 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	err := createLog(log)
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to record log: %s", err.Error()))
-	}
-	if common.DataExportEnabled {
-		var cacheReadTokens, cacheCreationTokens int
-		if other != nil {
-			cacheReadTokens, _ = other.public["cache_tokens"].(int)
-			// The settlement path already normalizes the cache creation total.
-			// Do not add the 5m/1h breakdown again or infer tokens from prices.
-			cacheCreationTokens, _ = other.public["cache_write_tokens"].(int)
-		}
-		LogQuotaData(QuotaDataLogParams{
-			UserID:              userId,
-			Username:            username,
-			ModelName:           params.ModelName,
-			Quota:               int64(params.Quota),
-			CreatedAt:           createdAt,
-			TokenUsed:           params.PromptTokens + params.CompletionTokens,
-			CacheReadTokens:     int64(cacheReadTokens),
-			CacheCreationTokens: int64(cacheCreationTokens),
-			UseGroup:            params.Group,
-			TokenID:             params.TokenId,
-			ChannelID:           params.ChannelId,
-			NodeName:            common.NodeName,
-		})
 	}
 }
 
@@ -460,6 +439,10 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 		}
 	}
 	createdAt := common.GetTimestamp()
+	nodeName := params.NodeName
+	if nodeName == "" {
+		nodeName = common.NodeName
+	}
 	other := params.Other
 	log := &Log{
 		UserId:    params.UserId,
@@ -473,28 +456,12 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 		ChannelId: params.ChannelId,
 		TokenId:   params.TokenId,
 		Group:     params.Group,
+		NodeName:  nodeName,
 		Other:     other.JSONString(),
 	}
 	err := createLog(log)
 	if err != nil {
 		common.SysLog(common.LogText("failed to record task billing log: %s", err.Error()))
-	}
-	if params.LogType == LogTypeConsume && common.DataExportEnabled {
-		nodeName := params.NodeName
-		if nodeName == "" {
-			nodeName = common.NodeName
-		}
-		LogQuotaData(QuotaDataLogParams{
-			UserID:    params.UserId,
-			Username:  username,
-			ModelName: params.ModelName,
-			Quota:     int64(params.Quota),
-			CreatedAt: createdAt,
-			UseGroup:  params.Group,
-			TokenID:   params.TokenId,
-			ChannelID: params.ChannelId,
-			NodeName:  nodeName,
-		})
 	}
 }
 

@@ -26,6 +26,7 @@ func TestMigrateUsageLogStatsIndexSQLite(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 
 	require.NoError(t, db.AutoMigrate(&Log{}))
+	require.True(t, db.Migrator().HasColumn(&Log{}, "node_name"))
 	require.True(t, db.Migrator().HasIndex(&Log{}, usageLogStatsIndex))
 	require.False(t, db.Migrator().HasIndex(&Log{}, legacyUsageLogTypeIndex))
 
@@ -63,6 +64,7 @@ func TestMigrateUsageLogStatsIndexDatabaseMatrix(t *testing.T) {
 				t.Run(fmt.Sprintf("upgrade=%v", upgrade), func(t *testing.T) {
 					db := openIsolatedUsageLogIndexTestDB(t, testCase.name, os.Getenv(testCase.env))
 					require.NoError(t, db.AutoMigrate(&Log{}))
+					require.True(t, db.Migrator().HasColumn(&Log{}, "node_name"))
 					if upgrade {
 						require.NoError(t, db.Migrator().DropIndex(&Log{}, usageLogStatsIndex))
 						require.NoError(t, db.Exec("CREATE INDEX "+legacyUsageLogTypeIndex+" ON logs (created_at, type)").Error)
@@ -164,4 +166,55 @@ func openIsolatedUsageLogIndexTestDB(t *testing.T, kind, dsn string) *gorm.DB {
 		require.NoError(t, cleanupSQL.Close())
 	})
 	return db
+}
+
+type legacyLogBeforeNodeMigration struct {
+	Id        int   `gorm:"primaryKey"`
+	Type      int   `gorm:"index"`
+	CreatedAt int64 `gorm:"bigint;index"`
+	Quota     int   `gorm:"default:0;index"`
+}
+
+func (legacyLogBeforeNodeMigration) TableName() string { return "logs" }
+
+func TestMigrateLogNodeNameDatabaseMatrix(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		env  string
+	}{
+		{name: "sqlite"},
+		{name: "mysql", env: "TEST_MYSQL_DSN"},
+		{name: "postgres", env: "TEST_POSTGRES_DSN"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if testCase.env != "" && strings.TrimSpace(os.Getenv(testCase.env)) == "" {
+				t.Skip(testCase.env + " is not configured")
+			}
+			var db *gorm.DB
+			if testCase.name == "sqlite" {
+				var err error
+				db, err = gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+				require.NoError(t, err)
+				sqlDB, err := db.DB()
+				require.NoError(t, err)
+				sqlDB.SetMaxOpenConns(1)
+				t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+			} else {
+				db = openIsolatedUsageLogIndexTestDB(t, testCase.name, os.Getenv(testCase.env))
+			}
+			require.NoError(t, db.AutoMigrate(&legacyLogBeforeNodeMigration{}))
+			require.False(t, db.Migrator().HasColumn(&Log{}, "node_name"))
+			require.NoError(t, db.Create(&legacyLogBeforeNodeMigration{
+				Type: LogTypeConsume, CreatedAt: 1234, Quota: 567,
+			}).Error)
+
+			require.NoError(t, db.AutoMigrate(&Log{}))
+			require.True(t, db.Migrator().HasColumn(&Log{}, "node_name"))
+			var entry Log
+			require.NoError(t, db.First(&entry).Error)
+			require.Equal(t, int64(1234), entry.CreatedAt)
+			require.Equal(t, 567, entry.Quota)
+			require.Empty(t, entry.NodeName)
+		})
+	}
 }

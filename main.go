@@ -146,13 +146,14 @@ func main() {
 		// Keep the denormalized invitation counter convergent while old and new
 		// instances overlap during rolling or blue-green deployments.
 		go model.SyncAffiliateCounts(5 * time.Minute)
+
+		// Dashboard aggregates are a materialized view of the durable log
+		// database; only the master rebuilds the recent time window.
+		go model.UpdateQuotaData()
 	}
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
 	go authz.StartPolicySync(common.SyncFrequency)
-
-	// 数据看板
-	go model.UpdateQuotaData()
 
 	// CHANNEL_UPDATE_FREQUENCY schedules the update of all balances, a system
 	// task registered below.
@@ -274,10 +275,6 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(common.LogText("server forced to shutdown: %v", err))
-	}
-	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
-	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
 	}
 	common.SysLog(common.LogText("server exited"))
 }

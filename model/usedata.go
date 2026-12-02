@@ -27,44 +27,129 @@ type QuotaData struct {
 	CacheCreationTokens int64  `json:"cache_creation_tokens" gorm:"default:0"`
 }
 
-type QuotaDataLogParams struct {
-	UserID              int
-	Username            string
-	ModelName           string
-	Quota               int64
-	CreatedAt           int64
-	TokenUsed           int
-	CacheReadTokens     int64
-	CacheCreationTokens int64
-	UseGroup            string
-	TokenID             int
-	ChannelID           int
-	NodeName            string
-}
+const (
+	quotaDataRecomputeWindowHours = 2
+	quotaDataInsertBatchSize      = 500
+)
+
+var quotaDataRecomputeLock sync.Mutex
 
 func UpdateQuotaData() {
 	for {
 		if common.DataExportEnabled {
 			common.SysLog(common.LogText("updating dashboard data..."))
-			SaveQuotaDataCache()
+			startedAt := time.Now()
+			count, err := RecomputeQuotaDataFromLogs(startedAt)
+			if err != nil {
+				common.SysError(common.LogText("failed to recompute dashboard data: %s", err.Error()))
+			} else {
+				common.SysLog(common.LogText("saved dashboard data, %d records from logs in %s", count, time.Since(startedAt).Round(time.Millisecond)))
+			}
 		}
 		time.Sleep(time.Duration(common.DataExportInterval) * time.Minute)
 	}
 }
 
-var (
-	CacheQuotaData = make(map[string]*QuotaData)
-	// CacheQuotaDataLock only protects the in-memory aggregation map. It must
-	// not be held across database I/O, because LogQuotaData runs in the request
-	// completion path and a slow quota_data flush must not delay HTTP responses.
-	CacheQuotaDataLock = sync.Mutex{}
-	// quotaDataSaveLock serializes flushed snapshots so the periodic worker and
-	// graceful-shutdown flush cannot concurrently insert the same cache entry.
-	quotaDataSaveLock = sync.Mutex{}
-)
+// RecomputeQuotaDataFromLogs replaces the dashboard aggregates for the current
+// and previous UTC hour with an idempotent snapshot derived from usage logs.
+// Dashboard freshness is intentionally bounded by DataExportInterval; request
+// handlers never update this aggregate.
+func RecomputeQuotaDataFromLogs(now time.Time) (int, error) {
+	hourEnd := now.Unix() - now.Unix()%3600 + 3600
+	return RecomputeQuotaDataWindow(hourEnd-quotaDataRecomputeWindowHours*3600, hourEnd)
+}
 
-func logQuotaDataCache(quotaData *QuotaData) {
-	key := fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
+func RecomputeQuotaDataWindow(startTime int64, endTime int64) (int, error) {
+	if startTime >= endTime {
+		return 0, fmt.Errorf("invalid quota data window: [%d, %d)", startTime, endTime)
+	}
+
+	quotaDataRecomputeLock.Lock()
+	defer quotaDataRecomputeLock.Unlock()
+
+	snapshot, err := aggregateQuotaDataFromLogs(startTime, endTime)
+	if err != nil {
+		return 0, err
+	}
+	err = replaceQuotaDataWindow(startTime, endTime, snapshot)
+	return len(snapshot), err
+}
+
+func aggregateQuotaDataFromLogs(startTime int64, endTime int64) ([]*QuotaData, error) {
+	rows, err := LOG_DB.Table("logs").
+		Select(fmt.Sprintf("type, user_id, username, model_name, created_at, channel_id, token_id, %s, node_name, quota, prompt_tokens, completion_tokens, other", logGroupCol)).
+		Where("type in ?", []int{LogTypeConsume, LogTypeRefund}).
+		Where("created_at >= ? and created_at < ?", startTime, endTime).
+		Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	aggregated := make(map[string]*QuotaData)
+	for rows.Next() {
+		var entry Log
+		if err := LOG_DB.ScanRows(rows, &entry); err != nil {
+			return nil, err
+		}
+		quotaData := quotaDataFromLog(entry)
+		key := quotaDataKey(quotaData)
+		if current, ok := aggregated[key]; ok {
+			current.Count += quotaData.Count
+			current.Quota += quotaData.Quota
+			current.TokenUsed += quotaData.TokenUsed
+			current.CacheReadTokens += quotaData.CacheReadTokens
+			current.CacheCreationTokens += quotaData.CacheCreationTokens
+			continue
+		}
+		aggregated[key] = quotaData
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	snapshot := make([]*QuotaData, 0, len(aggregated))
+	for _, quotaData := range aggregated {
+		snapshot = append(snapshot, quotaData)
+	}
+	return snapshot, nil
+}
+
+func quotaDataFromLog(entry Log) *QuotaData {
+	var cacheUsage struct {
+		CacheReadTokens     int64 `json:"cache_tokens"`
+		CacheCreationTokens int64 `json:"cache_write_tokens"`
+	}
+	if entry.Other != "" {
+		_ = common.UnmarshalJsonStr(entry.Other, &cacheUsage)
+	}
+	quotaData := &QuotaData{
+		UserID:              entry.UserId,
+		Username:            entry.Username,
+		ModelName:           entry.ModelName,
+		CreatedAt:           entry.CreatedAt - entry.CreatedAt%3600,
+		UseGroup:            entry.Group,
+		TokenID:             entry.TokenId,
+		ChannelID:           entry.ChannelId,
+		NodeName:            entry.NodeName,
+		TokenUsed:           entry.PromptTokens + entry.CompletionTokens,
+		Count:               1,
+		Quota:               int64(entry.Quota),
+		CacheReadTokens:     max(0, cacheUsage.CacheReadTokens),
+		CacheCreationTokens: max(0, cacheUsage.CacheCreationTokens),
+	}
+	if entry.Type == LogTypeRefund {
+		quotaData.Count = 0
+		quotaData.Quota = -quotaData.Quota
+		quotaData.TokenUsed = 0
+		quotaData.CacheReadTokens = 0
+		quotaData.CacheCreationTokens = 0
+	}
+	return quotaData
+}
+
+func quotaDataKey(quotaData *QuotaData) string {
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%d\x00%s\x00%d\x00%d\x00%s",
 		quotaData.UserID,
 		quotaData.Username,
 		quotaData.ModelName,
@@ -74,104 +159,19 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		quotaData.ChannelID,
 		quotaData.NodeName,
 	)
-	count := quotaData.Count
-	quota := quotaData.Quota
-	tokenUsed := quotaData.TokenUsed
-	cachedQuotaData, ok := CacheQuotaData[key]
-	if ok {
-		cachedQuotaData.Count += count
-		cachedQuotaData.Quota += quota
-		cachedQuotaData.TokenUsed += tokenUsed
-		cachedQuotaData.CacheReadTokens += quotaData.CacheReadTokens
-		cachedQuotaData.CacheCreationTokens += quotaData.CacheCreationTokens
-		quotaData = cachedQuotaData
-	}
-	CacheQuotaData[key] = quotaData
 }
 
-func LogQuotaData(params QuotaDataLogParams) {
-	// 只精确到小时
-	createdAt := params.CreatedAt - (params.CreatedAt % 3600)
-	quotaData := &QuotaData{
-		UserID:              params.UserID,
-		Username:            params.Username,
-		ModelName:           params.ModelName,
-		CreatedAt:           createdAt,
-		UseGroup:            params.UseGroup,
-		TokenID:             params.TokenID,
-		ChannelID:           params.ChannelID,
-		NodeName:            params.NodeName,
-		Count:               1,
-		Quota:               params.Quota,
-		TokenUsed:           params.TokenUsed,
-		CacheReadTokens:     max(0, params.CacheReadTokens),
-		CacheCreationTokens: max(0, params.CacheCreationTokens),
-	}
-
-	CacheQuotaDataLock.Lock()
-	defer CacheQuotaDataLock.Unlock()
-	logQuotaDataCache(quotaData)
-}
-
-func SaveQuotaDataCache() {
-	quotaDataSaveLock.Lock()
-	defer quotaDataSaveLock.Unlock()
-
-	CacheQuotaDataLock.Lock()
-	snapshot := CacheQuotaData
-	CacheQuotaData = make(map[string]*QuotaData)
-	CacheQuotaDataLock.Unlock()
-
-	size := len(snapshot)
-	// 如果缓存中有数据，就保存到数据库中
-	// 1. 先查询数据库中是否有数据
-	// 2. 如果有数据，就更新数据
-	// 3. 如果没有数据，就插入数据
-	for _, quotaData := range snapshot {
-		quotaDataDB := &QuotaData{}
-		DB.Table("quota_data").
-			Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-				quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			First(quotaDataDB)
-		if quotaDataDB.Id > 0 {
-			//quotaDataDB.Count += quotaData.Count
-			//quotaDataDB.Quota += quotaData.Quota
-			//DB.Table("quota_data").Save(quotaDataDB)
-			increaseQuotaData(quotaData)
-		} else {
-			DB.Table("quota_data").Create(quotaData)
+func replaceQuotaDataWindow(startTime int64, endTime int64, snapshot []*QuotaData) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("created_at >= ? and created_at < ?", startTime, endTime).
+			Delete(&QuotaData{}).Error; err != nil {
+			return err
 		}
-	}
-	common.SysLog(common.LogText("saved dashboard data, %d records", size))
-}
-
-func increaseQuotaData(quotaData *QuotaData) {
-	query := DB.Table("quota_data").
-		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName)
-	if quotaData.Quota > 0 {
-		query = query.Where("quota <= ?", common.MaxWalletQuota-quotaData.Quota)
-	} else if quotaData.Quota < 0 {
-		if quotaData.Quota == common.MinWalletQuota {
-			common.SysError("increaseQuotaData rejected int64 minimum quota delta")
-			return
+		if len(snapshot) == 0 {
+			return nil
 		}
-		query = query.Where("quota >= ?", common.MinWalletQuota-quotaData.Quota)
-	}
-	result := query.Updates(map[string]any{
-		"count":                 gorm.Expr("count + ?", quotaData.Count),
-		"quota":                 gorm.Expr("quota + ?", quotaData.Quota),
-		"token_used":            gorm.Expr("token_used + ?", quotaData.TokenUsed),
-		"cache_read_tokens":     gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
-		"cache_creation_tokens": gorm.Expr("cache_creation_tokens + ?", quotaData.CacheCreationTokens),
+		return tx.CreateInBatches(snapshot, quotaDataInsertBatchSize).Error
 	})
-	err := result.Error
-	if err == nil && result.RowsAffected == 0 {
-		err = common.ErrWalletQuotaOverflow
-	}
-	if err != nil {
-		common.SysLog(common.LogText("increaseQuotaData error: %s", err))
-	}
 }
 
 func GetQuotaDataByUsername(username string, startTime int64, endTime int64) (quotaData []*QuotaData, err error) {

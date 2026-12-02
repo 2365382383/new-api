@@ -791,17 +791,15 @@
 - 验证入口：在 `relay/channel/api_request_test.go` 增加 Sub2API 响应头捕获、直接关联格式和
   非 Sub2API 渠道原有行为的回归覆盖。
 
-### P-45 数据看板刷盘与请求尾延迟隔离
+### P-45 数据看板日志增量重算与请求尾延迟隔离
 
-- 必须保留：`quota_data` 刷盘只能短暂持有内存聚合 Map 锁，数据库查询与写入必须在 Map 锁外执行。
-  请求收尾的 `LogQuotaData` 只合并内存增量，不能等待周期性刷盘、慢 SQL 或提交完成；刷盘期间
-  产生的新聚合保留到下一轮，不能丢失。
-- 必须保留：周期 worker 与优雅关闭 flush 使用独立刷盘锁串行执行。关闭前的 flush 需等待正在
-  执行的快照完成，再保存关闭期间剩余缓存，避免并发 `INSERT` 和关机前遗漏。
-- 当前位置：`model/usedata.go`、`model/log.go`、`main.go`。
-- 数据/配置：保持 `DataExportEnabled`、`DataExportInterval`、`quota_data` 表结构和既有
-  `SELECT`/增量 `UPDATE`/`INSERT` 语义；本次不新增迁移或数据库方言分支。
-- 验证入口：`model/usedata_flow_test.go` 的刷盘并发回归，以及 `go test ./model`、`go test ./service`。
+- 必须保留：用户请求完成时只写权威 `logs` 并完成账务结算，不再同步更新看板缓存，也不等待看板数据库写入。页面展示允许按 `DataExportInterval` 延迟，统计延迟不能影响模型连接关闭。
+- 必须保留：后台按周期重算当前小时和上一小时，从 `logs` 的消费与退款记录聚合 `quota_data`；消费日志计入请求数和 Token，退款日志冲减额度但不增加请求数。每轮使用绝对汇总值覆盖目标时间窗，重复执行不能累加、重试必须幂等。目标时间窗外历史数据不得删除。
+- 必须保留：日志持久化归属节点 `node_name`，聚合按用户、用户名、模型、小时、分组、Token、渠道和节点区分。SQLite、MySQL、PostgreSQL 与 ClickHouse 日志存储都必须保留该字段；旧记录缺省为空。
+- 当前时间窗策略为最近 2 个小时，批量读取日志、内存聚合后在主库事务中删除并重建对应窗口；不依赖请求线程、进程内统计队列或关机时的内存刷盘。
+- 当前位置：`model/usedata.go`、`model/log.go`、`model/main.go`、`main.go`。
+- 数据/配置：保留 `DataExportEnabled`、`DataExportInterval` 和 `quota_data` 表结构；`logs` 扩展 `node_name`，不新增统计游标或消息队列。
+- 验证入口：`model/usedata_flow_test.go` 的重算幂等回归、`model/clickhouse_log_test.go`、以及 `go test ./model ./service`。
 
 ## 5. 当前审查状态
 
