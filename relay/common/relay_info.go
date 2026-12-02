@@ -176,13 +176,9 @@ type RelayInfo struct {
 	IsChannelTest                         bool // channel test request
 	RetryIndex                            int
 	LastError                             *types.NewAPIError
-	// LastUpstreamHTTPStatusCode is captured before image-channel error mapping.
-	// The performance classifier needs that raw value to distinguish an upstream
-	// image validation rejection from a local or mapped HTTP 400.
-	LastUpstreamHTTPStatusCode int `json:"-"`
-	RuntimeHeadersOverride     map[string]any
-	UseRuntimeHeadersOverride  bool
-	ParamOverrideAudit         []string
+	RuntimeHeadersOverride                map[string]any
+	UseRuntimeHeadersOverride             bool
+	ParamOverrideAudit                    []string
 	// RequestPluginSteps is the audit of the request plugin runs, every
 	// stage and attempt in order.
 	RequestPluginSteps []RequestPluginStep

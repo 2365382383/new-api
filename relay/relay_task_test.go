@@ -87,7 +87,7 @@ func TestRealtimeFetchAppliesChannelHeaderOverrides(t *testing.T) {
 
 func TestRealtimeFetchRefundsTaskItFindsFailed(t *testing.T) {
 	database := setupRelayChannelDB(t)
-	require.NoError(t, database.AutoMigrate(&model.Task{}, &model.User{}, &model.Log{}))
+	require.NoError(t, database.AutoMigrate(&model.Task{}, &model.User{}, &model.Log{}, &model.BillingOperation{}))
 	previousLogDB := model.LOG_DB
 	previousFactory := service.GetTaskAdaptorFunc
 	previousRedis := common.RedisEnabled
@@ -131,7 +131,7 @@ func TestRealtimeFetchRefundsTaskItFindsFailed(t *testing.T) {
 	assert.Zero(t, stored.Quota, "the failed task is refunded")
 	var user model.User
 	require.NoError(t, database.First(&user, 7).Error)
-	assert.Equal(t, 1100, user.Quota)
+	assert.EqualValues(t, 1100, user.Quota)
 }
 
 func TestApplyChannelPinPreservesOriginTasksAndRetryMode(t *testing.T) {

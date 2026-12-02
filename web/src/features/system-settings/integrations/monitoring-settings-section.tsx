@@ -53,6 +53,7 @@ import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 import { safeNumberFieldProps } from '../utils/numeric-field'
+import { PerformanceExclusionRules } from './performance-exclusion-rules'
 
 const monitoringSchema = z.object({
   perf_metrics_setting: z.object({
@@ -74,7 +75,7 @@ type FlatMonitoringDefaults = {
 }
 
 type MonitoringSettingsSectionProps = {
-  defaultValues: FlatMonitoringDefaults
+  defaultValues: FlatMonitoringDefaults & { PerfMetricsExclusionRules: string }
 }
 
 const buildFormDefaults = (
@@ -278,6 +279,9 @@ export function MonitoringSettingsSection({
           </div>
         </SettingsForm>
       </Form>
+      <PerformanceExclusionRules
+        value={defaultValues.PerfMetricsExclusionRules}
+      />
     </SettingsSection>
   )
 }

@@ -13,12 +13,17 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestClassifyRelayOutcome(t *testing.T) {
+	require.NoError(t, perf_metrics_setting.UpdateExclusionRules(`[]`))
+	t.Cleanup(func() {
+		require.NoError(t, perf_metrics_setting.UpdateExclusionRules(perf_metrics_setting.DefaultExclusionRules))
+	})
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, tc := range []struct {
@@ -29,8 +34,8 @@ func TestClassifyRelayOutcome(t *testing.T) {
 	}{
 		{"success", context.Background(), nil, OutcomeSuccess},
 		{"upstream bad request", context.Background(), types.InitOpenAIError("unknown", 400), OutcomeIgnored},
-		{"upstream credentials returned as 400", context.Background(), types.InitOpenAIError("invalid_api_key", 400), OutcomeIgnored},
-		{"wrapped credentials returned as 400", context.Background(), types.NewErrorWithStatusCode(types.InitOpenAIError("invalid_api_key", 400), types.ErrorCodeInvalidRequest, 400), OutcomeIgnored},
+		{"upstream credentials returned as 400", context.Background(), types.InitOpenAIError("invalid_api_key", 400), OutcomeFailure},
+		{"wrapped credentials returned as 400", context.Background(), types.NewErrorWithStatusCode(types.InitOpenAIError("invalid_api_key", 400), types.ErrorCodeInvalidRequest, 400), OutcomeFailure},
 		{"upstream context limit returned as 500", context.Background(), types.InitOpenAIError("context_length_exceeded", 500), OutcomeIgnored},
 		{"local rate limit", context.Background(), types.NewErrorWithStatusCode(errors.New("limited"), types.ErrorCodeInvalidRequest, 429), OutcomeIgnored},
 		{"upstream rate limit", context.Background(), types.InitOpenAIError("rate_limit_exceeded", 429), OutcomeFailure},
@@ -51,17 +56,69 @@ func TestClassifyRelayOutcome(t *testing.T) {
 	}
 	assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(context.Background(), &relaycommon.RelayInfo{PerformanceBusinessRejection: true}, nil))
 
-	imageInfo := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIImage}
-	upstream400 := types.InitOpenAIError("unknown", http.StatusBadRequest)
-	imageInfo.LastUpstreamHTTPStatusCode = http.StatusBadRequest
-	assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(context.Background(), imageInfo, upstream400))
-	imageInfo.LastUpstreamHTTPStatusCode = http.StatusInternalServerError
-	assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(context.Background(), imageInfo, upstream400))
-	imageInfo.LastUpstreamHTTPStatusCode = 0
-	assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(context.Background(), imageInfo, upstream400))
-
 	local400 := types.NewErrorWithStatusCode(errors.New("bad request"), types.ErrorCodeBadResponseBody, http.StatusBadRequest)
-	assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(context.Background(), &relaycommon.RelayInfo{}, local400))
+	assert.Equal(t, OutcomeFailure, ClassifyRelayOutcome(context.Background(), &relaycommon.RelayInfo{}, local400))
+}
+
+func TestConfiguredHTTPExclusions(t *testing.T) {
+	t.Cleanup(func() {
+		require.NoError(t, perf_metrics_setting.UpdateExclusionRules(perf_metrics_setting.DefaultExclusionRules))
+	})
+	require.NoError(t, perf_metrics_setting.UpdateExclusionRules(`[
+		{"status_code":400,"message":"","enabled":true},
+		{"status_code":502,"message":"The request could not be processed","enabled":true},
+		{"status_code":503,"message":"","enabled":false}
+	]`))
+	for _, tc := range []struct {
+		name    string
+		status  int
+		message string
+		want    Outcome
+	}{
+		{"all 400 errors", 400, "invalid API key", OutcomeIgnored},
+		{"502 with matching message", 502, "THE REQUEST COULD NOT BE PROCESSED. Retry.", OutcomeIgnored},
+		{"502 with another message", 502, "upstream unavailable", OutcomeFailure},
+		{"matching message with different status", 503, "The request could not be processed", OutcomeFailure},
+		{"disabled rule", 503, "unavailable", OutcomeFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := types.NewOpenAIError(errors.New(tc.message), types.ErrorCode("server_error"), tc.status)
+			assert.Equal(t, tc.want, ClassifyRelayOutcome(context.Background(), &relaycommon.RelayInfo{}, err))
+		})
+	}
+	require.NoError(t, perf_metrics_setting.UpdateExclusionRules(`[]`))
+	assert.Equal(t, OutcomeFailure, ClassifyRelayOutcome(context.Background(), &relaycommon.RelayInfo{}, types.InitOpenAIError("invalid_api_key", 400)))
+	assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(context.Background(), &relaycommon.RelayInfo{}, types.InitOpenAIError("invalid_request_error", 400)))
+
+	stream := relaycommon.NewStreamStatus()
+	stream.MarkFailed("server_error", "", 502)
+	info := &relaycommon.RelayInfo{StreamStatus: stream}
+	require.NoError(t, perf_metrics_setting.UpdateExclusionRules(`[{"status_code":502,"message":"specific","enabled":true}]`))
+	assert.Equal(t, OutcomeFailure, ClassifyRelayOutcome(context.Background(), info, nil))
+	require.NoError(t, perf_metrics_setting.UpdateExclusionRules(`[{"status_code":502,"message":"","enabled":true}]`))
+	assert.Equal(t, OutcomeIgnored, ClassifyRelayOutcome(context.Background(), info, nil))
+}
+
+func TestConfiguredExclusionsAffectRecordedSamples(t *testing.T) {
+	hotBuckets.Clear()
+	t.Cleanup(func() {
+		hotBuckets.Clear()
+		require.NoError(t, perf_metrics_setting.UpdateExclusionRules(perf_metrics_setting.DefaultExclusionRules))
+	})
+	require.NoError(t, perf_metrics_setting.UpdateExclusionRules(`[{"status_code":502,"message":"retry later","enabled":true}]`))
+	info := &relaycommon.RelayInfo{OriginModelName: "image-model", UsingGroup: "default", StartTime: time.Now()}
+	RecordRelayResult(context.Background(), info, types.NewOpenAIError(errors.New("retry later"), "server_error", 502))
+	RecordRelayResult(context.Background(), info, types.NewOpenAIError(errors.New("upstream unavailable"), "server_error", 502))
+	RecordRelayResult(context.Background(), info, nil)
+	var total, successes int64
+	hotBuckets.Range(func(_, value any) bool {
+		bucket := value.(*atomicBucket).snapshot()
+		total += bucket.requestCount
+		successes += bucket.successCount
+		return true
+	})
+	assert.EqualValues(t, 2, total)
+	assert.EqualValues(t, 1, successes)
 }
 
 func TestStreamOutcomeClassification(t *testing.T) {

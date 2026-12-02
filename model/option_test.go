@@ -7,9 +7,60 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPerformanceExclusionRulesOption(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+			if dialect != "sqlite" && dsn == "" {
+				t.Skip("database DSN not configured")
+			}
+			db := openSensitiveWordMatrixDB(t, dialect, dsn)
+			versionQuery := map[string]string{
+				"sqlite": "SELECT sqlite_version()", "mysql": "SELECT VERSION()", "postgres": "SHOW server_version",
+			}[dialect]
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+			previousDB, previousOptions := DB, common.OptionMap
+			DB = db
+			common.OptionMap = map[string]string{}
+			t.Cleanup(func() {
+				DB, common.OptionMap = previousDB, previousOptions
+				require.NoError(t, perf_metrics_setting.UpdateExclusionRules(perf_metrics_setting.DefaultExclusionRules))
+			})
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&Option{}, &SystemTask{}))
+			}
+			InitOptionMap()
+			require.True(t, perf_metrics_setting.IsExcludedHTTPError(400, "any error"))
+
+			const configured = `[{"status_code":502,"message":" process ","enabled":true}]`
+			require.NoError(t, UpdateOption(perf_metrics_setting.ExclusionRulesOption, configured))
+			require.True(t, perf_metrics_setting.IsExcludedHTTPError(502, "Could not PROCESS"))
+			require.False(t, perf_metrics_setting.IsExcludedHTTPError(400, "any error"))
+			require.NoError(t, perf_metrics_setting.UpdateExclusionRules(`[]`))
+			require.NoError(t, LoadOptionsFromDatabase())
+			require.True(t, perf_metrics_setting.IsExcludedHTTPError(502, "could not process"))
+
+			for _, invalid := range []string{`null`, `invalid`, `[{"status_code":200,"enabled":true}]`} {
+				require.Error(t, UpdateOption(perf_metrics_setting.ExclusionRulesOption, invalid))
+				require.True(t, perf_metrics_setting.IsExcludedHTTPError(502, "could not process"))
+			}
+			require.NoError(t, UpdateOption(perf_metrics_setting.ExclusionRulesOption, `[]`))
+			InitOptionMap()
+			require.False(t, perf_metrics_setting.IsExcludedHTTPError(400, "any error"))
+			require.False(t, perf_metrics_setting.IsExcludedHTTPError(502, "could not process"))
+			require.NoError(t, db.Migrator().DropTable(&Option{}))
+			require.Error(t, UpdateOption(perf_metrics_setting.ExclusionRulesOption, configured))
+			require.False(t, perf_metrics_setting.IsExcludedHTTPError(502, "could not process"))
+		})
+	}
+}
 
 func TestGroupTypeOptionsReloadsLegacyAutomaticRoutingAssignment(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {

@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -34,6 +35,7 @@ const (
 )
 
 var groupTypeOptionsUpdateMutex sync.Mutex
+var perfMetricsExclusionOptionMutex sync.Mutex
 
 // normalizeLegacyOptionValue repairs the historical nil sentinel emitted by
 // older deployments for this JSON-backed option. Passing it to the ratio map
@@ -225,6 +227,7 @@ func InitOptionMap() {
 	common.OptionMap["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
 	common.OptionMap["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	common.OptionMap["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
+	common.OptionMap[perf_metrics_setting.ExclusionRulesOption] = perf_metrics_setting.DefaultExclusionRules
 	common.OptionMap["ExposeRatioEnabled"] = strconv.FormatBool(ratio_setting.IsExposeRatioEnabled())
 
 	// 自动添加所有注册的模型配置
@@ -246,6 +249,8 @@ func LoadOptionsFromDatabase() error {
 	defer requestPolicyOptionMutex.Unlock()
 	passkeyOptionMutex.Lock()
 	defer passkeyOptionMutex.Unlock()
+	perfMetricsExclusionOptionMutex.Lock()
+	defer perfMetricsExclusionOptionMutex.Unlock()
 	options, err := AllOption()
 	if err != nil {
 		return err
@@ -371,6 +376,8 @@ func validateOptionValue(key string, value string) error {
 
 func normalizeOptionValue(key string, value string) (string, error) {
 	switch key {
+	case perf_metrics_setting.ExclusionRulesOption:
+		return perf_metrics_setting.NormalizeExclusionRules(value)
 	case playgroundImageConcurrencyKey:
 		normalizedValue, _, err := normalizePlaygroundImageMaxConcurrency(value)
 		if err != nil {
@@ -427,6 +434,9 @@ func normalizeTopUpInviteRewardPercentOptionValue(value string) (string, float64
 }
 
 func UpdateOption(key string, value string) error {
+	if key == perf_metrics_setting.ExclusionRulesOption {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if IsRequestPolicyOption(key) {
 		return UpdateRequestPolicyOptions(map[string]string{key: value})
 	}
@@ -510,6 +520,10 @@ func UpdateOptionsBulk(values map[string]string) error {
 			}
 			break
 		}
+	}
+	if _, ok := normalizedValues[perf_metrics_setting.ExclusionRulesOption]; ok {
+		perfMetricsExclusionOptionMutex.Lock()
+		defer perfMetricsExclusionOptionMutex.Unlock()
 	}
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -672,6 +686,8 @@ func updateOptionMapBatch(entries []optionMapEntry) error {
 
 func normalizeOptionMapValue(key, value string) (string, error) {
 	switch key {
+	case perf_metrics_setting.ExclusionRulesOption:
+		return perf_metrics_setting.NormalizeExclusionRules(value)
 	case playgroundImageConcurrencyKey:
 		normalized, _, err := normalizePlaygroundImageMaxConcurrency(value)
 		return normalized, err
@@ -687,6 +703,9 @@ func normalizeOptionMapValue(key, value string) (string, error) {
 }
 
 func applyOptionRuntime(key string, value string) (err error) {
+	if key == perf_metrics_setting.ExclusionRulesOption {
+		return perf_metrics_setting.UpdateExclusionRules(value)
+	}
 	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
 		return nil
 	}
