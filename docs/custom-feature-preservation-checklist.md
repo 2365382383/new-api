@@ -803,6 +803,15 @@
 - 数据/配置：保留 `DataExportEnabled`、`DataExportInterval` 和 `quota_data` 表结构；`logs` 扩展 `node_name`，不新增统计游标或消息队列。
 - 验证入口：`model/usedata_flow_test.go` 的重算幂等回归、`model/clickhouse_log_test.go`、以及 `go test ./model ./service`。
 
+
+### P-46 控制台鉴权刷新截止时间
+
+- 必须保留：浏览器会话刷新设置总截止时间 20 秒、跨标签页锁等待截止时间 5 秒、单次 HTTP 刷新请求截止时间 10 秒；HTTP 超时后最多立即重试一次，所有尝试共享同一个总截止时间，不能重置为无限等待。
+- 必须保留：超时和临时刷新失败归为可重试状态，保留当前用户、access token 和会话；不能清理登录状态、不能发布跨标签页登出事件、不能跳转登录页。只有服务端明确返回未授权或会话失效时才能登出。
+- 必须保留：浏览器锁和 HTTP 请求使用与总截止时间关联的取消信号；取消后的迟到响应必须丢弃，不能应用 token 轮换结果。受保护路由遇到冷启动刷新超时时显示可重试错误，而不是误判为未登录。
+- 当前位置：`web/src/lib/auth-session.ts`、`web/src/lib/http-client.ts`、`web/src/routes/_authenticated/route.tsx`。
+- 验证入口：`web/src/lib/auth-session.test.ts` 覆盖锁等待超时、HTTP 超时重试一次、总截止时间后不重试、迟到响应丢弃和登录状态保留；`web/src/lib/__tests__/server-error-notifications.test.ts` 覆盖真实 401 刷新与重放。
+
 ## 5. 当前审查状态
 
 - 当前保护项数量：37。
