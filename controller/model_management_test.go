@@ -934,6 +934,7 @@ export function parseTaskResult() { return {}; }
 				require.NoError(t, err)
 				require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{{ModelName: exact.ModelName, ExpectedVersion: priceBefore.Entries[0].Version, Pricing: model.PricingValues{"ModelPrice": float64(0)}}}))
 				exact.ModelName = "matrix-renamed"
+				exact.Capabilities = `{"image":{"size_mode":"none","max_images":1}}`
 				exact.Endpoints = `{"openai":{"path":"/v1/chat/completions","method":"POST"}}`
 				response := modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", exact, nil)
 				assert.Contains(t, response.Body.String(), `"success":true`)
@@ -941,6 +942,7 @@ export function parseTaskResult() { return {}; }
 				require.NoError(t, db.First(&reloaded, exact.Id).Error)
 				enrichModels([]*model.Model{&reloaded})
 				assert.Equal(t, exact.Endpoints, reloaded.Endpoints)
+				assert.Equal(t, exact.Capabilities, reloaded.Capabilities)
 				assert.Empty(t, reloaded.BoundChannels)
 				prices, err := model.GetModelPricingSnapshot([]string{"matrix-hidden-unpriced", "matrix-renamed"})
 				require.NoError(t, err)

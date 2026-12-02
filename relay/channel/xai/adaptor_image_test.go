@@ -14,13 +14,13 @@ func TestConvertImageRequestUsesExplicitAspectRatioAndResolution(t *testing.T) {
 	request := dto.ImageRequest{
 		Model:       "grok-imagine-image",
 		Prompt:      "a city at night",
-		AspectRatio: "16:9",
-		Resolution:  "2K",
+		AspectRatio: "18:9",
+		Resolution:  "3K",
 	}
 
 	converted := ConvertImageRequest(request)
-	assert.Equal(t, "16:9", converted.AspectRatio)
-	assert.Equal(t, "2k", converted.Resolution)
+	assert.Equal(t, "18:9", converted.AspectRatio)
+	assert.Equal(t, "3k", converted.Resolution)
 }
 
 func TestConvertImageRequestKeepsLegacySizeMapping(t *testing.T) {

@@ -44,13 +44,14 @@ var ErrMetadataSyncConflict = errors.New("metadata changed; preview again before
 var MetadataSyncFields = []string{"description", "icon", "tags", "vendor", "endpoints", "name_rule", "status"}
 
 type MetadataValues struct {
-	Description string `json:"description"`
-	Icon        string `json:"icon"`
-	Tags        string `json:"tags"`
-	Vendor      string `json:"vendor"`
-	Endpoints   string `json:"endpoints"`
-	NameRule    int    `json:"name_rule"`
-	Status      int    `json:"status"`
+	Description  string `json:"description"`
+	Icon         string `json:"icon"`
+	Tags         string `json:"tags"`
+	Vendor       string `json:"vendor"`
+	Endpoints    string `json:"endpoints"`
+	Capabilities string `json:"capabilities"`
+	NameRule     int    `json:"name_rule"`
+	Status       int    `json:"status"`
 }
 
 type MetadataSyncSelection struct {
@@ -103,7 +104,10 @@ func ValidateMetadataValues(values MetadataValues) error {
 	if values.Status != 0 && values.Status != 1 {
 		return errors.New("invalid catalog visibility")
 	}
-	return ValidateModelEndpoints(values.Endpoints)
+	if err := ValidateModelEndpoints(values.Endpoints); err != nil {
+		return err
+	}
+	return ValidateModelCapabilities(values.Capabilities)
 }
 
 // ValidateModelEndpoints accepts the existing map form (custom paths) and

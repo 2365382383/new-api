@@ -266,18 +266,33 @@ func TestPricingImageModelUsesMetadataCapability(t *testing.T) {
 	require.NoError(t, DB.Create(&Channel{Id: 411, Type: constant.ChannelTypeOpenAI, Key: "key-411", Status: common.ChannelStatusEnabled, Name: "image", ModelMapping: &mapping}).Error)
 	insertPricingEndpointAbility(t, 411, "public-gpt-image")
 	require.NoError(t, DB.Create(&Model{
-		ModelName: "public-gpt-image",
-		Endpoints: `{"image-generation":{"path":"/v1/images/generations","method":"POST"}}`,
-		Status:    1,
+		ModelName:    "public-gpt-image",
+		Endpoints:    `{"image-generation":{"path":"/v1/images/generations","method":"POST"}}`,
+		Capabilities: `{"image":{"size_mode":"aspect_ratio_resolution","sizes":[],"aspect_ratios":["18:9","1:1"],"resolutions":["2K"],"qualities":["premium"],"output_formats":["jpeg"],"default_aspect_ratio":"18:9","default_resolution":"2K","default_quality":"premium","default_output_format":"jpeg","supports_editing":false,"supports_moderation":false,"supports_output_compression":false,"max_images":2}}`,
+		Status:       1,
 	}).Error)
 	pricing := pricingByModel(GetPricing())["public-gpt-image"]
 	assert.Equal(t, []constant.EndpointType{constant.EndpointTypeImageGeneration}, pricing.SupportedEndpointTypes)
 	require.NotNil(t, pricing.ImageCapabilities)
-	assert.Equal(t, "1:1", pricing.ImageCapabilities.DefaultAspectRatio)
-	assert.Equal(t, "1K", pricing.ImageCapabilities.DefaultResolution)
+	assert.Equal(t, "18:9", pricing.ImageCapabilities.DefaultAspectRatio)
+	assert.Equal(t, []string{"2K"}, pricing.ImageCapabilities.Resolutions)
+	assert.Equal(t, []string{"premium"}, pricing.ImageCapabilities.Qualities)
+	assert.Equal(t, 2, pricing.ImageCapabilities.MaxImages)
+}
+
+func TestValidateModelCapabilities(t *testing.T) {
+	require.NoError(t, ValidateModelCapabilities(""))
+	require.NoError(t, ValidateModelCapabilities(`{}`))
+	require.NoError(t, ValidateModelCapabilities(`{"image":{"size_mode":"none","max_images":1}}`))
+	assert.Error(t, ValidateModelCapabilities(`[]`))
+	assert.Error(t, ValidateModelCapabilities(`{"unknown":{}}`))
+	assert.Error(t, ValidateModelCapabilities(`{"image":{"size_mode":"invalid","max_images":1}}`))
+	assert.Error(t, ValidateModelCapabilities(`{"image":{"size_mode":"none","max_images":0}}`))
+	assert.Error(t, ValidateModelCapabilities(`{"image":{"size_mode":"dimensions","sizes":["1024x1024"],"default_size":"auto","max_images":1}}`))
 }
 
 func TestModelMetadataEndpointTypesOverrideChannelDefaults(t *testing.T) {
+
 	resetPricingEndpointTestTables(t)
 	require.NoError(t, DB.Create(&Channel{Id: 413, Type: constant.ChannelTypeOpenAI, Key: "key-413", Status: common.ChannelStatusEnabled, Name: "metadata-authority"}).Error)
 	insertPricingEndpointAbility(t, 413, "opaque-media-model")

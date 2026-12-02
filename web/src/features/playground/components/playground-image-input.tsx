@@ -452,12 +452,7 @@ export function PlaygroundImageInput({
                   disabled={isConfigDisabled || !hasImageModels}
                   label={t('Quality')}
                   value={normalizedConfig.quality}
-                  onChange={(value) =>
-                    onConfigChange(
-                      'quality',
-                      value as ImageGenerationConfig['quality']
-                    )
-                  }
+                  onChange={(value) => onConfigChange('quality', value)}
                 >
                   {capabilities.qualities.map((quality) => (
                     <option key={quality} value={quality}>
@@ -492,12 +487,7 @@ export function PlaygroundImageInput({
                   disabled={isConfigDisabled || !hasImageModels}
                   label={t('Output format')}
                   value={normalizedConfig.output_format || 'png'}
-                  onChange={(value) =>
-                    onConfigChange(
-                      'output_format',
-                      value as ImageGenerationConfig['output_format']
-                    )
-                  }
+                  onChange={(value) => onConfigChange('output_format', value)}
                 >
                   {capabilities.output_formats.map((format) => (
                     <option key={format} value={format}>

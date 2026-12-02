@@ -585,8 +585,8 @@ OpenAI 官方模型页确认两者均支持图片生成和编辑，并列出 `/v
 
 ### 文档同步
 
-- `docs/image-capability-configuration.md`：记录上游 MIME 推断行为与来源，防止后续被
-  误当自研缺陷再次“修复”。
+- `docs/模型能力与生成参数设计.md`：统一记录图片模型能力、工作台参数和外部接口边界。
+  上游 MIME 推断等具体实现行为以当前代码为准。
 - 媒体 Skill `SKILL.md`、`references/api.md`、`references/design-and-verification.md`：
   客户端格式白名单删除、文件原样上传说明。
 - 公开媒体 Skill 教程文章：去除格式限制表述，单独通过 Tools 发布流程更新。

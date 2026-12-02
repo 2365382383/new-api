@@ -57,6 +57,72 @@ type migrationDecimalV3 struct {
 	Price float64 `gorm:"type:decimal(12,6);not null;default:1.25"`
 }
 
+type capabilityMigrationV1 struct {
+	ID        int    `gorm:"primaryKey"`
+	ModelName string `gorm:"size:128"`
+	Endpoints string `gorm:"type:text"`
+	Status    int
+}
+
+func TestModelCapabilitiesMigrationAcrossDatabases(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			var dsn string
+			if dialect.kind == "sqlite" {
+				previousPath := common.SQLitePath
+				common.SQLitePath = filepath.Join(t.TempDir(), "capabilities-migration.db")
+				t.Cleanup(func() { common.SQLitePath = previousPath })
+				dsn = "local"
+			} else {
+				dsn = os.Getenv(dialect.env)
+			}
+			if dsn == "" {
+				t.Skip(dialect.env + " is not configured")
+			}
+			t.Setenv("MIGRATION_TEST_DSN", dsn)
+			db, _, err := chooseDB("MIGRATION_TEST_DSN", false)
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+
+			tables := []string{"model_capabilities_migration_fresh", "model_capabilities_migration_upgrade"}
+			for _, table := range tables {
+				require.NoError(t, db.Migrator().DropTable(table))
+			}
+
+			t.Run("fresh_install_and_idempotent_restart", func(t *testing.T) {
+				table := tables[0]
+				t.Cleanup(func() { _ = db.Migrator().DropTable(table) })
+				require.NoError(t, db.Table(table).AutoMigrate(&Model{}))
+				assert.True(t, db.Table(table).Migrator().HasColumn(&Model{}, "capabilities"))
+				require.NoError(t, db.Table(table).AutoMigrate(&Model{}))
+			})
+
+			t.Run("upgrade_preserves_existing_row", func(t *testing.T) {
+				table := tables[1]
+				t.Cleanup(func() { _ = db.Migrator().DropTable(table) })
+				require.NoError(t, db.Table(table).AutoMigrate(&capabilityMigrationV1{}))
+				require.NoError(t, db.Table(table).Create(&capabilityMigrationV1{ID: 1, ModelName: "legacy-image", Endpoints: `{"image-generation":"/v1/images/generations"}`, Status: 1}).Error)
+				require.NoError(t, db.Table(table).AutoMigrate(&Model{}))
+				assert.True(t, db.Table(table).Migrator().HasColumn(&Model{}, "capabilities"))
+
+				var upgraded Model
+				require.NoError(t, db.Table(table).First(&upgraded, 1).Error)
+				assert.Equal(t, "legacy-image", upgraded.ModelName)
+				assert.Contains(t, upgraded.Endpoints, "image-generation")
+				assert.Empty(t, upgraded.Capabilities)
+
+				configured := `{"image":{"size_mode":"none","max_images":1}}`
+				require.NoError(t, db.Table(table).Model(&Model{}).Where("id = ?", 1).Update("capabilities", configured).Error)
+				require.NoError(t, db.Table(table).AutoMigrate(&Model{}))
+				require.NoError(t, db.Table(table).First(&upgraded, 1).Error)
+				assert.JSONEq(t, configured, upgraded.Capabilities)
+			})
+		})
+	}
+}
+
 func TestMigrationSchemaStability(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {

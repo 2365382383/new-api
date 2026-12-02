@@ -127,7 +127,7 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	t.Cleanup(func() {
 		require.NoError(t, model.DB.Where("channel_id IN ?", []int{907, 908, 909, 910, 911}).Delete(&model.Ability{}).Error)
 		require.NoError(t, model.DB.Where("id IN ?", []int{907, 908, 909, 910, 911}).Delete(&model.Channel{}).Error)
-		require.NoError(t, model.DB.Where("model_name = ?", "image-with-endpoint-metadata").Delete(&model.Model{}).Error)
+		require.NoError(t, model.DB.Where("model_name IN ?", []string{"image-with-endpoint-metadata", "gemini-image-without-endpoint-metadata"}).Delete(&model.Model{}).Error)
 	})
 	for _, channel := range []model.Channel{
 		{Id: 907, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "image-group"},
@@ -151,6 +151,10 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 		ModelName: "image-with-endpoint-metadata",
 		Endpoints: `{"image-generation":{"path":"/v1/images/generations","method":"POST"}}`,
 	}).Error)
+	require.NoError(t, model.DB.Create(&model.Model{
+		ModelName:    "gemini-image-without-endpoint-metadata",
+		Capabilities: `{"image":{"size_mode":"aspect_ratio_resolution","sizes":[],"aspect_ratios":["18:9"],"resolutions":["2K"],"qualities":[],"output_formats":[],"default_aspect_ratio":"18:9","default_resolution":"2K","supports_editing":false,"supports_moderation":false,"supports_output_compression":false,"max_images":4}}`,
+	}).Error)
 
 	options, err := CanvasModelCatalog("default")
 	require.NoError(t, err)
@@ -163,6 +167,8 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	require.NotNil(t, geminiOption.ImageCapabilities)
 	assert.Equal(t, "gemini", geminiOption.ImageCapabilities.Provider)
 	assert.Empty(t, geminiOption.ImageCapabilities.Qualities)
+	assert.Equal(t, []string{"18:9"}, geminiOption.ImageCapabilities.AspectRatios)
+	assert.Equal(t, "2K", geminiOption.ImageCapabilities.DefaultResolution)
 	assert.False(t, geminiOption.ImageCapabilities.SupportsEditing)
 	assert.Contains(t, options, CanvasModelOption{Name: "video-without-endpoint-metadata", Group: "video-group", Capability: "video", VideoAdapter: "openai"})
 	assert.Contains(t, options, CanvasModelOption{Name: "audio-without-endpoint-metadata", Group: "audio-group", Capability: "audio"})

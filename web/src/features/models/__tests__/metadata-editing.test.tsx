@@ -203,7 +203,12 @@ describe('model pricing entry', () => {
       screen.queryByRole('textbox', { name: 'Model name' })
     ).not.toBeInTheDocument()
     expect(screen.getByRole('complementary', { name: 'Preview' })).toBeVisible()
-    for (const tab of ['Model metadata', 'Channels and groups', 'Pricing']) {
+    for (const tab of [
+      'Model metadata',
+      'Capabilities and parameters',
+      'Channels and groups',
+      'Pricing',
+    ]) {
       expect(screen.getByRole('tab', { name: tab })).toHaveClass(
         'min-w-0',
         'whitespace-normal'

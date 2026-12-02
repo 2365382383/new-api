@@ -36,6 +36,10 @@ export const modelFormSchema = z.object({
   tags: z.array(z.string()).default([]),
   vendor_id: z.number(),
   endpoints: z.string().default(''),
+  capabilities: z
+    .string()
+    .default('')
+    .refine(validateJSON, 'Capabilities must be valid JSON'),
   context_length: z.number().optional(),
   max_output_tokens: z.number().optional(),
   knowledge_cutoff: z.string().default(''),
@@ -59,6 +63,7 @@ export const MODEL_FORM_DEFAULT_VALUES: ModelFormValues = {
   tags: [],
   vendor_id: 0,
   endpoints: '',
+  capabilities: '',
   knowledge_cutoff: '',
   release_date: '',
   parameter_count: '',
@@ -104,6 +109,7 @@ export function transformModelToFormDefaults(model: Model): ModelFormValues {
     tags: parseTagsFromUtils(model.tags),
     vendor_id: model.vendor_id ?? 0,
     endpoints: model.endpoints || '',
+    capabilities: model.capabilities || '',
     context_length: model.context_length || undefined,
     max_output_tokens: model.max_output_tokens || undefined,
     knowledge_cutoff: model.knowledge_cutoff || '',
@@ -133,6 +139,7 @@ export function transformFormDataToModelPayload(
     tags: formatTagsArray(formData.tags),
     vendor_id: formData.vendor_id,
     endpoints: formData.endpoints || '',
+    capabilities: formData.capabilities || '',
     context_length: formData.context_length || 0,
     max_output_tokens: formData.max_output_tokens || 0,
     knowledge_cutoff: formData.knowledge_cutoff || '',

@@ -18,20 +18,21 @@ const (
 )
 
 type Capability struct {
-	Provider                  string
-	SizeMode                  SizeMode
-	Sizes                     []string
-	AspectRatios              []string
-	Resolutions               []string
-	Qualities                 []string
-	OutputFormats             []string
-	DefaultSize               string
-	DefaultAspectRatio        string
-	DefaultResolution         string
-	DefaultQuality            string
-	DefaultOutputFormat       string
-	SupportsEditing           bool
-	SupportsModeration        bool
-	SupportsOutputCompression bool
-	MaxImages                 int
+	Provider                  string   `json:"-"`
+	SizeMode                  SizeMode `json:"size_mode"`
+	Sizes                     []string `json:"sizes"`
+	AspectRatios              []string `json:"aspect_ratios"`
+	Resolutions               []string `json:"resolutions"`
+	Qualities                 []string `json:"qualities"`
+	OutputFormats             []string `json:"output_formats"`
+	DefaultSize               string   `json:"default_size,omitempty"`
+	DefaultAspectRatio        string   `json:"default_aspect_ratio,omitempty"`
+	DefaultResolution         string   `json:"default_resolution,omitempty"`
+	DefaultQuality            string   `json:"default_quality,omitempty"`
+	DefaultOutputFormat       string   `json:"default_output_format,omitempty"`
+	SupportsDimensions        bool     `json:"-"`
+	SupportsEditing           bool     `json:"supports_editing"`
+	SupportsModeration        bool     `json:"supports_moderation"`
+	SupportsOutputCompression bool     `json:"supports_output_compression"`
+	MaxImages                 int      `json:"max_images"`
 }

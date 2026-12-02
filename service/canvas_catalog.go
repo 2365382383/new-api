@@ -96,6 +96,19 @@ func CanvasModelCatalog(userGroup string) ([]CanvasModelOption, error) {
 	if err != nil {
 		return nil, err
 	}
+	modelNames := make([]string, 0, len(abilities))
+	seenModelNames := make(map[string]struct{}, len(abilities))
+	for _, ability := range abilities {
+		if _, seen := seenModelNames[ability.Model]; seen {
+			continue
+		}
+		seenModelNames[ability.Model] = struct{}{}
+		modelNames = append(modelNames, ability.Model)
+	}
+	metadataByName, err := model.GetResolvedModelMetadata(modelNames)
+	if err != nil {
+		return nil, err
+	}
 	groupTypeDefinitions, groupTypeAssignments := ratio_setting.GetGroupTypeOptionsCopy()
 	generation := jsplugin.DefaultRegistry.Generation()
 	imageCapabilities := map[string]imagecapability.Capability{}
@@ -116,7 +129,10 @@ func CanvasModelCatalog(userGroup string) ([]CanvasModelOption, error) {
 			}
 			if capability == "image" {
 				imageKey := group + "\x00" + ability.Model
-				channelCapability := model.ImageCapabilityForChannelType(ability.ChannelType)
+				channelCapability, err := model.ImageCapabilityForModel(metadataByName[ability.Model], ability.ChannelType)
+				if err != nil {
+					return nil, err
+				}
 				if current, ok := imageCapabilities[imageKey]; ok {
 					imageCapabilities[imageKey] = imagecapability.Intersect(current, channelCapability)
 				} else {

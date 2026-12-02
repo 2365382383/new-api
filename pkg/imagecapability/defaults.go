@@ -44,6 +44,7 @@ func DefaultCapability() Capability {
 		DefaultResolution:         "1K",
 		DefaultQuality:            "auto",
 		DefaultOutputFormat:       "png",
+		SupportsDimensions:        true,
 		SupportsEditing:           true,
 		SupportsModeration:        true,
 		SupportsOutputCompression: true,
@@ -95,9 +96,9 @@ func DimensionsFor(aspectRatio, resolution string) (string, error) {
 	if resolution == "" {
 		resolution = "1K"
 	}
-	longEdge, ok := map[string]float64{"1K": 1024, "2K": 2048, "4K": 3840}[resolution]
-	if !ok {
-		return "", fmt.Errorf("unsupported image resolution %q", resolution)
+	longEdge, err := resolutionLongEdge(resolution)
+	if err != nil {
+		return "", err
 	}
 	parts := strings.Split(aspectRatio, ":")
 	if len(parts) != 2 {
@@ -128,6 +129,34 @@ func DimensionsFor(aspectRatio, resolution string) (string, error) {
 	return fmt.Sprintf("%.0fx%.0f", width, height), nil
 }
 
+func resolutionLongEdge(resolution string) (float64, error) {
+	switch resolution {
+	case "1K":
+		return 1024, nil
+	case "2K":
+		return 2048, nil
+	case "4K":
+		return 3840, nil
+	}
+	if strings.HasSuffix(resolution, "K") {
+		value, err := strconv.ParseFloat(strings.TrimSuffix(resolution, "K"), 64)
+		if err == nil && value > 0 {
+			if value*1024 > maxImageDimension {
+				return 0, fmt.Errorf("image resolution %q exceeds the maximum dimension", resolution)
+			}
+			return value * 1024, nil
+		}
+	}
+	value, err := strconv.ParseFloat(resolution, 64)
+	if err == nil && value > 0 {
+		if value > maxImageDimension {
+			return 0, fmt.Errorf("image resolution %q exceeds the maximum dimension", resolution)
+		}
+		return value, nil
+	}
+	return 0, fmt.Errorf("unsupported image resolution %q", resolution)
+}
+
 func quantizeDimension(value float64) float64 {
 	quantized := math.Floor(value/16) * 16
 	if quantized < 16 {
@@ -155,6 +184,7 @@ func Intersect(left, right Capability) Capability {
 		Resolutions:               intersectValues(left.Resolutions, right.Resolutions),
 		Qualities:                 intersectValues(left.Qualities, right.Qualities),
 		OutputFormats:             intersectValues(left.OutputFormats, right.OutputFormats),
+		SupportsDimensions:        left.SupportsDimensions && right.SupportsDimensions,
 		SupportsEditing:           left.SupportsEditing && right.SupportsEditing,
 		SupportsModeration:        left.SupportsModeration && right.SupportsModeration,
 		SupportsOutputCompression: left.SupportsOutputCompression && right.SupportsOutputCompression,
@@ -171,6 +201,55 @@ func Intersect(left, right Capability) Capability {
 	result.DefaultQuality = intersectedDefault(left.DefaultQuality, right.DefaultQuality, result.Qualities)
 	result.DefaultOutputFormat = intersectedDefault(left.DefaultOutputFormat, right.DefaultOutputFormat, result.OutputFormats)
 	return result
+}
+
+// ApplyModelConfiguration keeps the model's declared option values while
+// removing parameter classes the selected protocol cannot express. Protocol
+// defaults are a fallback for unconfigured models, not a whitelist for custom
+// model options; upstream providers remain the final judge of a custom value.
+func ApplyModelConfiguration(configured, protocol Capability) Capability {
+	result := configured
+	result.Provider = protocol.Provider
+	result.SupportsDimensions = protocol.SupportsDimensions
+	protocolCanUseConfiguredSize := configured.SizeMode == protocol.SizeMode ||
+		(configured.SizeMode == SizeModeDimensions && protocol.SupportsDimensions)
+	if protocol.SizeMode == SizeModeNone || !protocolCanUseConfiguredSize {
+		result.SizeMode = SizeModeNone
+		result.Sizes = nil
+		result.AspectRatios = nil
+		result.Resolutions = nil
+		result.DefaultSize = ""
+		result.DefaultAspectRatio = ""
+		result.DefaultResolution = ""
+	}
+	if len(protocol.Qualities) == 0 {
+		result.Qualities = nil
+		result.DefaultQuality = ""
+	}
+	if len(protocol.OutputFormats) == 0 {
+		result.OutputFormats = nil
+		result.DefaultOutputFormat = ""
+	}
+	result.SupportsEditing = configured.SupportsEditing && protocol.SupportsEditing
+	result.SupportsModeration = configured.SupportsModeration && protocol.SupportsModeration
+	result.SupportsOutputCompression = configured.SupportsOutputCompression && protocol.SupportsOutputCompression
+	result.MaxImages = minimumPositive(configured.MaxImages, protocol.MaxImages)
+	result.DefaultSize = preferredDefault(configured.DefaultSize, result.Sizes)
+	result.DefaultAspectRatio = preferredDefault(configured.DefaultAspectRatio, result.AspectRatios)
+	result.DefaultResolution = preferredDefault(configured.DefaultResolution, result.Resolutions)
+	result.DefaultQuality = preferredDefault(configured.DefaultQuality, result.Qualities)
+	result.DefaultOutputFormat = preferredDefault(configured.DefaultOutputFormat, result.OutputFormats)
+	return result
+}
+
+func preferredDefault(preferred string, values []string) string {
+	if preferred != "" && containsFold(values, preferred) {
+		return preferred
+	}
+	if len(values) > 0 {
+		return values[0]
+	}
+	return ""
 }
 
 func intersectValues(left, right []string) []string {

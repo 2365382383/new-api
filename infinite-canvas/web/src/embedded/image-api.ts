@@ -92,7 +92,7 @@ async function requestImages(config: AiConfig, prompt: string, references: Refer
 
 async function performImageRequest(config: AiConfig, prompt: string, references: ReferenceImage[], options?: { signal?: AbortSignal }) {
   const selection = config.model || config.imageModel;
-  const capabilities = canvasImageCapabilities();
+  const capabilities = canvasImageCapabilities(selection);
   if (!capabilities) throw new Error(i18n.t("embedded.unavailable"));
   if (references.length && !capabilities.supports_editing) throw new Error(i18n.t("embedded.editingUnavailable"));
   const resolved = resolveModelRequestConfig(config, selection);
@@ -150,8 +150,14 @@ async function performImageRequest(config: AiConfig, prompt: string, references:
   }
 }
 
+function canvasImageCount(config: AiConfig): number {
+  const capabilities = canvasImageCapabilities(config.model || config.imageModel);
+  const maximum = Math.max(1, capabilities?.max_images || 1);
+  return Math.max(1, Math.min(maximum, Math.floor(Number(config.count) || 1)));
+}
+
 export async function requestGeneration(config: AiConfig, prompt: string, options?: { signal?: AbortSignal }) {
-  const count = Math.max(1, Math.min(10, Math.floor(Number(config.count) || 1)));
+  const count = canvasImageCount(config);
   const images: Awaited<ReturnType<typeof requestImages>> = [];
   // The workbench already queues individual n=1 slots. Canvas nodes can ask
   // for several images too; keep those requests bounded and never auto-retry.
@@ -159,7 +165,7 @@ export async function requestGeneration(config: AiConfig, prompt: string, option
   return images;
 }
 export async function requestEdit(config: AiConfig, prompt: string, references: ReferenceImage[], options?: { signal?: AbortSignal }) {
-  const count = Math.max(1, Math.min(10, Math.floor(Number(config.count) || 1)));
+  const count = canvasImageCount(config);
   const images: Awaited<ReturnType<typeof requestImages>> = [];
   for (let index = 0; index < count; index++) images.push(...await requestImages(config, prompt, references, options));
   return images;

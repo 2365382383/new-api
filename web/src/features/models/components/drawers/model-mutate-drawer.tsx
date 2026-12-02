@@ -81,13 +81,14 @@ import {
   type ModelFormValues,
 } from '../../lib/model-form'
 import type { Model } from '../../types'
+import { ModelCapabilitiesPanel } from '../model-capabilities-panel'
 import { ModelConnections } from '../model-connections'
 
 export function ModelMutateDrawer(props: {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow?: Model | null
-  initialSection?: 'metadata' | 'pricing'
+  initialSection?: 'metadata' | 'capabilities' | 'pricing'
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -118,6 +119,9 @@ export function ModelMutateDrawer(props: {
     resolver: zodResolver(modelFormSchema),
     defaultValues: MODEL_FORM_DEFAULT_VALUES,
   })
+  const canConfigureCapabilities = Boolean(
+    currentRow?.model_name || form.watch('model_name')
+  )
   const vendorsQuery = useQuery({
     queryKey: vendorsQueryKeys.list(),
     queryFn: async () =>
@@ -210,6 +214,9 @@ export function ModelMutateDrawer(props: {
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: modelsQueryKeys.all }),
+        queryClient.invalidateQueries({
+          queryKey: ['playground-image-options'],
+        }),
         queryClient.invalidateQueries({ queryKey: ['pricing'] }),
         queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.all }),
       ])
@@ -253,7 +260,7 @@ export function ModelMutateDrawer(props: {
             </SheetTitle>
             <SheetDescription>
               {t(
-                'Manage metadata, pricing, and channel connections. Each section saves separately.'
+                'Manage metadata, capabilities, pricing, and channel connections. Metadata and capabilities save together.'
               )}
             </SheetDescription>
           </SheetHeader>
@@ -265,12 +272,19 @@ export function ModelMutateDrawer(props: {
             }}
             className='shrink-0 px-4'
           >
-            <TabsList className='grid w-full grid-cols-3 group-data-horizontal/tabs:h-auto'>
+            <TabsList className='grid w-full grid-cols-4 group-data-horizontal/tabs:h-auto'>
               <TabsTrigger
                 value='metadata'
                 className='h-auto min-w-0 whitespace-normal'
               >
                 {t('Model metadata')}
+              </TabsTrigger>
+              <TabsTrigger
+                value='capabilities'
+                disabled={!canConfigureCapabilities}
+                className='h-auto min-w-0 whitespace-normal'
+              >
+                {t('Capabilities and parameters')}
               </TabsTrigger>
               <TabsTrigger
                 value='pricing'
@@ -619,6 +633,14 @@ export function ModelMutateDrawer(props: {
                 </Button>
               </SheetFooter>
             </>
+          )}
+          {props.open && section === 'capabilities' && (
+            <ModelCapabilitiesPanel
+              form={form}
+              isSaving={isSubmitting}
+              onSave={(values) => save.mutate(values)}
+              onClose={() => close(false)}
+            />
           )}
           {props.open && pricingVisited && savedModel && (
             <div

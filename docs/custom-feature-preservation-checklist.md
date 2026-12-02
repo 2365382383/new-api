@@ -157,9 +157,11 @@
   启用模型进入工作台，实际生成请求仍要求持久化模型元数据声明 `image-generation` 端点。
   分组类型负责目录归类，端点元数据负责请求路由，不能把两者混成同一事实源。旧的
   `/data/image-capabilities.json`、`IMAGE_CAPABILITY_CONFIG_FILE` 和逐模型热加载规则属于
-  历史方案，不得恢复。
+  历史方案，不得恢复。模型级配置持久化在 `models.capabilities`，空配置保留协议默认行为；
+  已配置的 `image` 模块按“分组 + 公开模型”解析，Playground、画布和模型接口示例共用结果。
+  外部客户端请求不受该工作台配置白名单限制；协议默认选项也不得当成自定义模型选项的白名单。
 - 必须保留：图片参数能力由实际图片渠道协议生成并聚合，OpenAI 兼容、Gemini 原生和 xAI
-  渠道分别返回各自支持的比例、分辨率、质量和编辑能力；不得按模型名称维护逐模型参数表。
+  渠道分别约束可表达的比例、分辨率、质量和编辑能力；不得按模型名称维护源码参数表。
   同一模型由多个图片渠道提供时，公开能力取候选渠道交集。
 - 当前位置：`pkg/imagecapability/**`、`service/image_capability.go`、
   `controller/playground.go`、`controller/user.go`、`router/api-router.go`、
@@ -168,8 +170,8 @@
 - 合并检查：模型能力注册、用户可见分组、渠道选择、实际 relay DTO 和前端模型筛选
   必须同时存在；只迁移其中一层会造成“看得到但不能生成”或“能路由但用户看不到”。
 - 验证入口：`pkg/imagecapability/defaults_test.go`、`service/canvas_test.go`、
-  `controller/playground_test.go`、Gemini/xAI 图片 relay 测试。
-- 模型广场与插件协议的交叉验证见 `docs/model-catalog-endpoint-capabilities.md`：
+  `model/pricing_endpoint_test.go`、`controller/playground_test.go`、Gemini/xAI 图片 relay 测试。
+- 模型广场与插件协议的交叉验证见 `docs/模型能力与生成参数设计.md`：
   定价端点及图片参数必须使用启用渠道、映射与配置，不能从公开模型名或插件内部协议名猜测。
 
 ### P-14 Playground 图片请求构造、编辑与规格选项

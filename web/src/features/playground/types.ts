@@ -125,10 +125,10 @@ export interface ImageGenerationConfig {
   size: string
   aspect_ratio: string
   resolution: string
-  quality: 'auto' | 'standard' | 'hd' | 'low' | 'medium' | 'high'
+  quality: string
   n: number
   response_format: 'url' | 'b64_json'
-  output_format?: 'png' | 'jpeg' | 'webp'
+  output_format?: string
   output_compression?: number | null
   moderation?: 'auto' | 'low'
 }
@@ -143,7 +143,7 @@ export interface ImageGenerationRequest {
   quality?: string
   n?: number
   response_format?: 'url' | 'b64_json'
-  output_format?: 'png' | 'jpeg' | 'webp'
+  output_format?: string
   output_compression?: number | null
   moderation?: 'auto' | 'low'
 }
@@ -296,7 +296,7 @@ export interface ImageModelCapabilities {
   aspect_ratios: string[]
   resolutions: string[]
   qualities: string[]
-  output_formats: Array<'png' | 'jpeg' | 'webp'>
+  output_formats: string[]
   default_size?: string
   default_aspect_ratio?: string
   default_resolution?: string

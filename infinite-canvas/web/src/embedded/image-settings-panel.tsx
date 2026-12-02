@@ -22,7 +22,7 @@ type Props = {
 export function ImageSettingsPanel(props: Props) {
   const { t } = useTranslation();
   const selection = props.config.model || props.config.imageModel;
-  const capabilities = canvasImageCapabilities();
+  const capabilities = canvasImageCapabilities(selection);
   const config = props.config;
   const onConfigChange = props.onConfigChange;
   const normalized = useMemo(() => capabilities ? canvasImageConfig(config, selection, capabilities) : null, [config, selection, capabilities]);
@@ -50,6 +50,7 @@ export function ImageSettingsPanel(props: Props) {
   if (capabilities.supports_moderation) {
     fields.push({ key: "imageModeration", label: "moderation", options: ["auto", "low"], value: props.config.imageModeration || "auto" });
   }
+  const maxImageCount = Math.max(1, Math.min(props.maxCount || capabilities.max_images, capabilities.max_images));
   return (
     <ImageSettingsTheme theme={props.theme}>
       <div className={props.className || "w-[320px] space-y-4"} onPointerDown={(event) => event.stopPropagation()} onMouseDown={(event) => event.stopPropagation()}>
@@ -69,8 +70,8 @@ export function ImageSettingsPanel(props: Props) {
           </label>
         ) : null}
         <label className="block space-y-1 text-sm"><span>{t("embedded.count")}</span>
-          <InputNumber aria-label={t("embedded.count")} min={1} max={Math.min(props.maxCount || 10, 10)} precision={0}
-            value={Math.max(1, Math.min(Number(props.config.count) || 1, 10))} className="w-full"
+          <InputNumber aria-label={t("embedded.count")} min={1} max={maxImageCount} precision={0}
+            value={Math.max(1, Math.min(Number(props.config.count) || 1, maxImageCount))} className="w-full"
             onChange={(value) => props.onConfigChange("count", String(value || 1))} />
         </label>
       </div>

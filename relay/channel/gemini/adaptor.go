@@ -158,9 +158,6 @@ func requestedAspectRatio(request dto.ImageRequest, capability imagecapability.C
 	if aspectRatio == "" {
 		aspectRatio = capability.DefaultAspectRatio
 	}
-	if !containsImageOption(capability.AspectRatios, aspectRatio) {
-		return "", fmt.Errorf("aspect_ratio %s is not supported by this image model", aspectRatio)
-	}
 	return aspectRatio, nil
 }
 
@@ -177,25 +174,7 @@ func requestedImageResolution(request dto.ImageRequest, capability imagecapabili
 	if resolution == "" {
 		resolution = capability.DefaultResolution
 	}
-	if len(capability.Resolutions) == 0 {
-		if capability.DefaultResolution == "" || !strings.EqualFold(capability.DefaultResolution, resolution) {
-			return "", fmt.Errorf("resolution %s is not supported by this image model", resolution)
-		}
-		return capability.DefaultResolution, nil
-	}
-	if !containsImageOption(capability.Resolutions, resolution) {
-		return "", fmt.Errorf("resolution %s is not supported by this image model", resolution)
-	}
 	return resolution, nil
-}
-
-func containsImageOption(options []string, value string) bool {
-	for _, option := range options {
-		if strings.EqualFold(option, value) {
-			return true
-		}
-	}
-	return false
 }
 
 // imagenDefaultSampleCount is the number of images Imagen generates when a

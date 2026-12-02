@@ -21,7 +21,7 @@ func TestConvertImageRequestBuildsNativeGeminiRequest(t *testing.T) {
 	}
 	request := dto.ImageRequest{
 		Prompt:      "a glass sculpture",
-		AspectRatio: "16:9",
+		AspectRatio: "18:9",
 	}
 
 	converted, err := (&Adaptor{}).ConvertImageRequest(nil, info, request)
@@ -35,7 +35,7 @@ func TestConvertImageRequestBuildsNativeGeminiRequest(t *testing.T) {
 
 	var imageConfig map[string]string
 	require.NoError(t, common.Unmarshal(geminiRequest.GenerationConfig.ImageConfig, &imageConfig))
-	assert.Equal(t, "16:9", imageConfig["aspectRatio"])
+	assert.Equal(t, "18:9", imageConfig["aspectRatio"])
 	assert.Equal(t, "1K", imageConfig["imageSize"])
 
 	requestURL, err := (&Adaptor{}).GetRequestURL(info)

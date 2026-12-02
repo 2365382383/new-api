@@ -66,10 +66,10 @@ func ConvertImageRequest(request dto.ImageRequest) ImageRequest {
 	if resolution == "" && isXAIResolution(size) {
 		resolution = size
 	}
-	if isXAIAspectRatio(aspectRatio) {
+	if aspectRatio != "" {
 		xaiRequest.AspectRatio = aspectRatio
 	}
-	if isXAIResolution(resolution) {
+	if resolution != "" {
 		xaiRequest.Resolution = resolution
 	}
 

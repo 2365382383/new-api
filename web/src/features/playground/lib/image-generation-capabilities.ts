@@ -103,11 +103,10 @@ export function normalizePlaygroundImageConfig(
     size,
     aspect_ratio: aspectRatio,
     resolution,
-    quality: (quality || 'auto') as ImageGenerationConfig['quality'],
+    quality: quality || 'auto',
     n: normalizeImageGenerationCount(config.n),
     response_format: 'b64_json',
-    output_format:
-      (outputFormat as ImageGenerationConfig['output_format']) || undefined,
+    output_format: outputFormat || undefined,
   }
 }
 

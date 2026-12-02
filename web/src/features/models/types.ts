@@ -46,6 +46,7 @@ export interface Model {
   tags?: string
   vendor_id?: number
   endpoints?: string
+  capabilities?: string
   supported_endpoints?: string[]
   // Legacy catalog metadata fields remain optional for form compatibility;
   // rc.39's square/catalog API does not require them.
