@@ -48,6 +48,19 @@ export async function updateSystemOption(request: UpdateOptionRequest) {
   return res.data
 }
 
+export async function updateGroupAccess(request: {
+  descriptions: Record<string, string>
+  public: Record<string, boolean>
+  expected_descriptions: Record<string, string>
+  expected_public: Record<string, boolean>
+}) {
+  const res = await api.put<UpdateOptionResponse>(
+    '/api/option/group-access',
+    request
+  )
+  return res.data
+}
+
 export async function updateSystemGroupTypeOptions(
   request: UpdateGroupTypeOptionsRequest
 ) {

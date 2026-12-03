@@ -90,9 +90,9 @@ import { safeJsonParse } from '../utils/json-parser'
 import {
   buildGroupPricingRows,
   createGroupPricingId,
-  normalizeGroupTypeAssignments,
   normalizeRatio,
   parseRatioMap,
+  parsePublicMap,
   parseUsableMap,
   serializeGroupPricingRows,
   type GroupPricingRow,
@@ -119,6 +119,7 @@ type GroupRatioVisualEditorProps = {
   groupRatio: string
   topupGroupRatio: string
   userUsableGroups: string
+  groupPublic: string
   groupGroupRatio: string
   autoGroups: string
   maxTokenAutoGroupsField: ReactNode
@@ -159,6 +160,10 @@ function groupPricingSignature(
   return JSON.stringify({
     groupRatio: parseRatioMap(serialized.GroupRatio),
     userUsableGroups: parseUsableMap(serialized.UserUsableGroups),
+    groupPublic: parsePublicMap(
+      serialized.GroupPublic,
+      serialized.UserUsableGroups
+    ),
     topupGroupRatio: parseRatioMap(serialized.TopupGroupRatio),
     groupTypeMap: parseGroupTypeMap(serialized.GroupTypeMap),
     typeIDs: [...validTypeIDs].sort(),
@@ -168,17 +173,22 @@ function groupPricingSignature(
 function sourceGroupPricingSignature(
   groupRatio: string,
   userUsableGroups: string,
+  groupPublic: string,
   topupGroupRatio: string,
   groupTypeMap: string,
   validTypeIDs: ReadonlySet<string>
 ): string {
-  return JSON.stringify({
-    groupRatio: parseRatioMap(groupRatio),
-    userUsableGroups: parseUsableMap(userUsableGroups),
-    topupGroupRatio: parseRatioMap(topupGroupRatio),
-    groupTypeMap: normalizeGroupTypeAssignments(groupTypeMap, validTypeIDs),
-    typeIDs: [...validTypeIDs].sort(),
-  })
+  return groupPricingSignature(
+    buildGroupPricingRows(
+      groupRatio,
+      userUsableGroups,
+      topupGroupRatio,
+      groupTypeMap,
+      validTypeIDs,
+      groupPublic
+    ),
+    validTypeIDs
+  )
 }
 
 function UnknownGroupBadge() {
@@ -228,6 +238,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   groupRatio,
   topupGroupRatio,
   userUsableGroups,
+  groupPublic,
   groupGroupRatio,
   autoGroups,
   maxTokenAutoGroupsField,
@@ -327,6 +338,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         <GroupPricingTable
           groupRatio={groupRatio}
           userUsableGroups={userUsableGroups}
+          groupPublic={groupPublic}
           topupGroupRatio={topupGroupRatio}
           groupTypes={groupTypes}
           groupTypeMap={groupTypeMap}
@@ -424,6 +436,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         registry={registry}
         topupGroupRatio={topupGroupRatio}
         userUsableGroups={userUsableGroups}
+        groupPublic={groupPublic}
         groupGroupRatio={groupGroupRatio}
         autoGroups={autoGroupsList}
         groupSpecialUsableGroup={groupSpecialUsableGroup}
@@ -435,6 +448,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 type GroupPricingTableProps = {
   groupRatio: string
   userUsableGroups: string
+  groupPublic: string
   topupGroupRatio: string
   groupTypes: string
   groupTypeMap: string
@@ -446,6 +460,7 @@ type GroupPricingTableProps = {
 function GroupPricingTable({
   groupRatio,
   userUsableGroups,
+  groupPublic,
   topupGroupRatio,
   groupTypes,
   groupTypeMap,
@@ -484,7 +499,8 @@ function GroupPricingTable({
       userUsableGroups,
       topupGroupRatio,
       groupTypeMap,
-      validTypeIDs
+      validTypeIDs,
+      groupPublic
     )
   )
 
@@ -492,6 +508,7 @@ function GroupPricingTable({
     const incomingSignature = sourceGroupPricingSignature(
       groupRatio,
       userUsableGroups,
+      groupPublic,
       topupGroupRatio,
       groupTypeMap,
       validTypeIDs
@@ -507,12 +524,14 @@ function GroupPricingTable({
         userUsableGroups,
         topupGroupRatio,
         groupTypeMap,
-        validTypeIDs
+        validTypeIDs,
+        groupPublic
       )
     })
   }, [
     groupRatio,
     userUsableGroups,
+    groupPublic,
     topupGroupRatio,
     groupTypeMap,
     validTypeIDs,
@@ -524,6 +543,7 @@ function GroupPricingTable({
       const serialized = serializeGroupPricingRows(nextRows, validTypeIDs)
       onChange('GroupRatio', serialized.GroupRatio)
       onChange('UserUsableGroups', serialized.UserUsableGroups)
+      onChange('GroupPublic', serialized.GroupPublic)
       onChange('TopupGroupRatio', serialized.TopupGroupRatio)
       onChange('GroupTypeMap', serialized.GroupTypeMap)
     },
@@ -933,21 +953,16 @@ function GroupPricingTable({
                 id: 'description',
                 header: t('Description'),
                 className: 'min-w-56',
-                cell: (row) =>
-                  row.selectable ? (
-                    <Input
-                      value={row.description}
-                      aria-label={t('Group description')}
-                      placeholder={t('Group description')}
-                      onChange={(event) =>
-                        updateRow(row._id, 'description', event.target.value)
-                      }
-                    />
-                  ) : (
-                    <span className='text-muted-foreground px-3 text-sm'>
-                      -
-                    </span>
-                  ),
+                cell: (row) => (
+                  <Input
+                    value={row.description}
+                    aria-label={t('Group description')}
+                    placeholder={t('Group description')}
+                    onChange={(event) =>
+                      updateRow(row._id, 'description', event.target.value)
+                    }
+                  />
+                ),
               },
               {
                 id: 'actions',
@@ -1478,6 +1493,7 @@ type GroupDetailSheetProps = {
   registry: RegistryEntry[]
   topupGroupRatio: string
   userUsableGroups: string
+  groupPublic: string
   groupGroupRatio: string
   autoGroups: string[]
   groupSpecialUsableGroup: string
@@ -1512,6 +1528,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     const entry = props.registry.find((item) => item.name === name)
     const topupMap = parseRatioMap(props.topupGroupRatio)
     const usableMap = parseUsableMap(props.userUsableGroups)
+    const publicMap = parsePublicMap(props.groupPublic, props.userUsableGroups)
     const overrideMap = parseNestedRatioMap(props.groupGroupRatio)
     const specialMap = safeJsonParse<Record<string, Record<string, string>>>(
       props.groupSpecialUsableGroup,
@@ -1551,7 +1568,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     return {
       ratio: entry?.ratio,
       topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : null,
-      selectable: Object.hasOwn(usableMap, name),
+      selectable: publicMap[name] === true,
       description: String(usableMap[name] ?? ''),
       incomingOverrides,
       outgoingOverrides,
@@ -1563,6 +1580,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
     props.registry,
     props.topupGroupRatio,
     props.userUsableGroups,
+    props.groupPublic,
     props.groupGroupRatio,
     props.autoGroups,
     props.groupSpecialUsableGroup,
@@ -1607,7 +1625,7 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
                     {detail.selectable ? t('Yes') : t('No')}
                   </dd>
                 </div>
-                {detail.selectable && detail.description && (
+                {detail.description && (
                   <div className='flex justify-between gap-4'>
                     <dt className='text-muted-foreground'>
                       {t('Description')}

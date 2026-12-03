@@ -36,7 +36,7 @@ const groupDefaults = {
   GroupRatio: '{"default":1,"vip":0.8}',
   TopupGroupRatio: '{}',
   UserUsableGroups: '{"default":"Standard","vip":"Premium"}',
-  GroupDescriptions: '{}',
+  GroupPublic: '',
   GroupGroupRatio: '{}',
   AutoGroups: '[]',
   MaxTokenAutoGroups: 5,

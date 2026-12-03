@@ -106,22 +106,28 @@
 
 ### P-08 分组描述与配置编辑的保留
 
-- 必须保留：分组倍率/可用分组的可视化编辑器在切换、保存和重新加载后不丢失
-  `GroupDescriptions`；分组特殊可见规则继续可配置。
-- 当前位置：`service/group.go`、`setting/ratio_setting/group_ratio.go`、
+- 必须保留：`UserUsableGroups` 保存每个分组唯一的一份说明；`GroupPublic` 保存默认
+  公开布尔值。取消公开不得删除说明，修改说明不得改变公开状态。
+- 必须保留：旧版 `group_ratio_setting.group_descriptions` 及其数据直接忽略，不读取、
+  不迁移、不合并；迁移只按旧 `UserUsableGroups` 的键生成公开状态。
+- 当前位置：`service/group.go`、`setting/user_usable_group.go`、`model/group_access.go`、
+  `setting/ratio_setting/group_ratio.go`、
   `web/src/features/system-settings/models/group-ratio-form.tsx`、
   `web/src/features/system-settings/models/group-ratio-visual-editor.tsx`。
-- 数据/配置：`GroupRatio`、`GroupGroupRatio`、`UserUsableGroups`、
-  `group_ratio_setting.group_descriptions`、
-  `group_ratio_setting.group_special_usable_group` 都是已有生产配置，不能在迁移中归零。
+- 数据/配置：`GroupRatio`、`GroupGroupRatio`、`UserUsableGroups`、`GroupPublic`、
+  `group_ratio_setting.group_special_usable_group` 都是已有生产配置；`GroupPublic`
+  缺失时必须继续按旧 `UserUsableGroups` 键判断公开，不能全开或全关。
+- 上线迁移：新旧写入器全部停止后调用 `POST /api/option/group-access/migrate`，
+  请求体为 `{"legacy_readers_stopped":true}`；迁移只按当时 `UserUsableGroups` 的键
+  生成 `GroupPublic`；旧 `group_ratio_setting.group_descriptions` 保持原样且不参与运行。
 - 验证入口：`web/src/features/system-settings/models/__tests__/group-settings.test.tsx`、
-  `service/group_test.go`。
+  `service/group_test.go`、`model/group_access_test.go`。
 
 ### P-11 分组可见性、定价接口脱敏与使用日志分组选择
 
-- 必须保留：`UserUsableGroups` 定义公开分组；用户自身同名分组始终可用；
-  `GroupSpecialUsableGroup` 的加减规则生效。任何分组名称，包括 `default`，都不具有
-  硬编码的公开/私有语义。
+- 必须保留：`GroupPublic` 定义默认公开分组，`UserUsableGroups` 只保存说明；用户自身
+  同名分组始终可用；`GroupSpecialUsableGroup` 的加减规则生效。任何分组名称，包括
+  `default`，都不具有硬编码的公开/私有语义。
 - 必须保留：`/api/pricing` 只返回至少有一个可见分组的模型，并且每个返回模型的
   `enable_groups` 只包含该用户可见的分组，不能向普通用户泄露同一模型上的其他私有
   分组；过滤必须使用副本，不能污染共享的定价缓存。

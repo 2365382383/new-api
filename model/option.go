@@ -32,6 +32,7 @@ const (
 	groupTypesOptionKey   = "group_ratio_setting.group_types"
 	groupTypeMapOptionKey = "group_ratio_setting.group_type_map"
 	groupRatioOptionKey   = "GroupRatio"
+	GroupPublicOptionKey  = "GroupPublic"
 )
 
 var groupTypeOptionsUpdateMutex sync.Mutex
@@ -434,6 +435,15 @@ func normalizeTopUpInviteRewardPercentOptionValue(value string) (string, float64
 }
 
 func UpdateOption(key string, value string) error {
+	if key == GroupPublicOptionKey {
+		return errors.New("group visibility must be updated through the group access API")
+	}
+	if key == "UserUsableGroups" {
+		_, visibility := setting.GroupAccessSnapshotJSON()
+		if visibility != nil {
+			return errors.New("group descriptions must be updated through the group access API")
+		}
+	}
 	if key == perf_metrics_setting.ExclusionRulesOption {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
@@ -649,13 +659,7 @@ func publishOptionMapEntries(entries []optionMapEntry) {
 }
 
 func updateOptionMap(key string, value string) error {
-	normalizedValue, err := normalizeOptionMapValue(key, value)
-	if err != nil {
-		return err
-	}
-	runtimeErr := applyOptionRuntime(key, normalizedValue)
-	publishOptionMapEntries([]optionMapEntry{{key: key, value: normalizedValue}})
-	return runtimeErr
+	return updateOptionMapBatch([]optionMapEntry{{key: key, value: value}})
 }
 
 // updateOptionMapBatch applies runtime side effects without holding the
@@ -675,7 +679,34 @@ func updateOptionMapBatch(entries []optionMapEntry) error {
 		}
 		normalizedEntries = append(normalizedEntries, optionMapEntry{key: entry.key, value: normalizedValue})
 	}
+	descriptions, visibility := setting.GroupAccessSnapshotJSON()
+	groupAccessChanged := false
 	for _, entry := range normalizedEntries {
+		switch entry.key {
+		case "UserUsableGroups":
+			descriptions = entry.value
+			groupAccessChanged = true
+		case GroupPublicOptionKey:
+			value := entry.value
+			visibility = &value
+			groupAccessChanged = true
+		}
+	}
+	if groupAccessChanged {
+		if err := setting.UpdateGroupAccessSnapshot(descriptions, visibility); err != nil {
+			// Never interpret a malformed explicit visibility map as legacy
+			// membership: the description map may contain private groups.
+			if visibility != nil {
+				empty := "{}"
+				_ = setting.UpdateGroupAccessSnapshot("{}", &empty)
+			}
+			firstErr = fmt.Errorf("update group access snapshot: %w", err)
+		}
+	}
+	for _, entry := range normalizedEntries {
+		if entry.key == "UserUsableGroups" || entry.key == GroupPublicOptionKey {
+			continue
+		}
 		if err := applyOptionRuntime(entry.key, entry.value); err != nil && firstErr == nil {
 			firstErr = fmt.Errorf("update option %s: %w", entry.key, err)
 		}

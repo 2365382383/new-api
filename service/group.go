@@ -259,7 +259,7 @@ func BuildPricingGroupCatalog(pricing []model.Pricing, options UserGroupOptions)
 }
 
 func GetUserUsableGroups(userGroup string) map[string]string {
-	groupsCopy := setting.GetUserUsableGroupsCopy()
+	groupsCopy := setting.GetPublicUserUsableGroupsCopy()
 	if userGroup != "" {
 		specialSettings, b := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.Get(userGroup)
 		if b {

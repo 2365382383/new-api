@@ -40,7 +40,9 @@ import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { useMediaQuery } from '@/hooks'
 import { AUTO_GROUP_TYPE_ID } from '@/lib/group-types'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { updateGroupAccess } from '../api'
 import { SettingsPageTitleStatusPortal } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import {
@@ -49,7 +51,7 @@ import {
 } from '../hooks/use-update-option'
 import { safeJsonParse } from '../utils/json-parser'
 import { positiveIntegerSchema } from '../utils/numeric-field'
-import { sortGroupPricingSettings } from './group-pricing-order'
+import { parsePublicMap, sortGroupPricingSettings } from './group-pricing-order'
 import { GroupRatioForm } from './group-ratio-form'
 import {
   parseGroupTypeMap,
@@ -68,6 +70,52 @@ import {
 } from './utils'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
+
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [
+          key,
+          canonicalJson((value as Record<string, unknown>)[key]),
+        ])
+    )
+  }
+  return value
+}
+
+function sameJsonValue(left: string, right: string) {
+  if (left === right) return true
+  try {
+    return (
+      JSON.stringify(canonicalJson(JSON.parse(left))) ===
+      JSON.stringify(canonicalJson(JSON.parse(right)))
+    )
+  } catch {
+    return false
+  }
+}
+
+function groupAccessChanged(
+  descriptions: Record<string, string>,
+  publicGroups: Record<string, boolean>,
+  previousDescriptions: Record<string, string>,
+  previousPublic: Record<string, boolean>
+) {
+  const names = new Set([
+    ...Object.keys(descriptions),
+    ...Object.keys(publicGroups),
+    ...Object.keys(previousDescriptions),
+    ...Object.keys(previousPublic),
+  ])
+  return [...names].some(
+    (name) =>
+      (descriptions[name] ?? '') !== (previousDescriptions[name] ?? '') ||
+      (publicGroups[name] === true) !== (previousPublic[name] === true)
+  )
+}
 
 function formatJsonValidationError(
   t: Translate,
@@ -149,7 +197,7 @@ const createGroupSchema = (t: Translate) =>
     GroupRatio: createJsonStringField(t),
     TopupGroupRatio: createJsonStringField(t),
     UserUsableGroups: createJsonStringField(t),
-    GroupDescriptions: createJsonStringField(t),
+    GroupPublic: createJsonStringField(t),
     GroupGroupRatio: createJsonStringField(t),
     AutoGroups: createJsonStringField(t, {
       predicate: (parsed) =>
@@ -282,6 +330,16 @@ export function RatioSettingsCard({
     () => ({ ...groupDefaults, ...sortGroupPricingSettings(groupDefaults) }),
     [groupDefaults]
   )
+  const groupAccessBaseline = useRef({
+    descriptions: groupDefaults.UserUsableGroups,
+    public: groupDefaults.GroupPublic,
+  })
+  useEffect(() => {
+    groupAccessBaseline.current = {
+      descriptions: groupDefaults.UserUsableGroups,
+      public: groupDefaults.GroupPublic,
+    }
+  }, [groupDefaults.UserUsableGroups, groupDefaults.GroupPublic])
   const resetMutation = useMutation({
     mutationFn: async () => {
       if (!pricingBaseline) return
@@ -331,9 +389,7 @@ export function RatioSettingsCard({
     UserUsableGroups: normalizeJsonString(
       normalizedGroupDefaults.UserUsableGroups
     ),
-    GroupDescriptions: normalizeJsonString(
-      normalizedGroupDefaults.GroupDescriptions
-    ),
+    GroupPublic: normalizeJsonString(normalizedGroupDefaults.GroupPublic),
     GroupGroupRatio: normalizeJsonString(
       normalizedGroupDefaults.GroupGroupRatio
     ),
@@ -382,9 +438,7 @@ export function RatioSettingsCard({
       UserUsableGroups: formatJsonForTextarea(
         normalizedGroupDefaults.UserUsableGroups
       ),
-      GroupDescriptions: formatJsonForTextarea(
-        normalizedGroupDefaults.GroupDescriptions
-      ),
+      GroupPublic: formatJsonForTextarea(normalizedGroupDefaults.GroupPublic),
       GroupGroupRatio: formatJsonForTextarea(
         normalizedGroupDefaults.GroupGroupRatio
       ),
@@ -443,9 +497,7 @@ export function RatioSettingsCard({
       UserUsableGroups: normalizeJsonString(
         normalizedGroupDefaults.UserUsableGroups
       ),
-      GroupDescriptions: normalizeJsonString(
-        normalizedGroupDefaults.GroupDescriptions
-      ),
+      GroupPublic: normalizeJsonString(normalizedGroupDefaults.GroupPublic),
       GroupGroupRatio: normalizeJsonString(
         normalizedGroupDefaults.GroupGroupRatio
       ),
@@ -469,9 +521,7 @@ export function RatioSettingsCard({
         UserUsableGroups: formatJsonForTextarea(
           normalizedGroupDefaults.UserUsableGroups
         ),
-        GroupDescriptions: formatJsonForTextarea(
-          normalizedGroupDefaults.GroupDescriptions
-        ),
+        GroupPublic: formatJsonForTextarea(normalizedGroupDefaults.GroupPublic),
         GroupGroupRatio: formatJsonForTextarea(
           normalizedGroupDefaults.GroupGroupRatio
         ),
@@ -548,7 +598,7 @@ export function RatioSettingsCard({
           GroupRatio: normalizeJsonString(values.GroupRatio),
           TopupGroupRatio: normalizeJsonString(values.TopupGroupRatio),
           UserUsableGroups: normalizeJsonString(values.UserUsableGroups),
-          GroupDescriptions: normalizeJsonString(values.GroupDescriptions),
+          GroupPublic: normalizeJsonString(values.GroupPublic),
           GroupGroupRatio: normalizeJsonString(values.GroupGroupRatio),
           AutoGroups: normalizeJsonString(values.AutoGroups),
           MaxTokenAutoGroups: values.MaxTokenAutoGroups,
@@ -582,19 +632,66 @@ export function RatioSettingsCard({
 
         // Map form field names to API keys (most are 1:1, except GroupSpecialUsableGroup)
         const apiKeyMap: Record<string, string> = {
-          GroupDescriptions: 'group_ratio_setting.group_descriptions',
           GroupSpecialUsableGroup:
             'group_ratio_setting.group_special_usable_group',
         }
 
         const updates = (
           Object.keys(normalized) as Array<keyof typeof normalized>
-        ).filter(
-          (key) => normalized[key] !== groupNormalizedDefaults.current[key]
+        ).filter((key) => {
+          const next = normalized[key]
+          const previous = groupNormalizedDefaults.current[key]
+          return typeof next === 'string' && typeof previous === 'string'
+            ? !sameJsonValue(next, previous)
+            : next !== previous
+        })
+
+        const descriptions = JSON.parse(normalized.UserUsableGroups) as Record<
+          string,
+          string
+        >
+        const publicGroups = JSON.parse(normalized.GroupPublic) as Record<
+          string,
+          boolean
+        >
+        const previousDescriptions = JSON.parse(
+          groupAccessBaseline.current.descriptions || '{}'
+        ) as Record<string, string>
+        const previousPublic = parsePublicMap(
+          groupAccessBaseline.current.public,
+          groupAccessBaseline.current.descriptions
         )
+        if (
+          groupAccessChanged(
+            descriptions,
+            publicGroups,
+            previousDescriptions,
+            previousPublic
+          )
+        ) {
+          await requireServerSuccess(
+            await updateGroupAccess({
+              descriptions,
+              public: publicGroups,
+              expected_descriptions: previousDescriptions,
+              expected_public: previousPublic,
+            })
+          )
+          groupAccessBaseline.current = {
+            descriptions: normalized.UserUsableGroups,
+            public: normalized.GroupPublic,
+          }
+        }
 
         for (const key of updates) {
-          if (key === 'GroupTypes' || key === 'GroupTypeMap') continue
+          if (
+            key === 'GroupTypes' ||
+            key === 'GroupTypeMap' ||
+            key === 'UserUsableGroups' ||
+            key === 'GroupPublic'
+          ) {
+            continue
+          }
           const apiKey = apiKeyMap[key] || key
           await updateOption.mutateAsync({
             key: apiKey,

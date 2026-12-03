@@ -29,8 +29,6 @@ var defaultGroupGroupRatio = map[string]map[string]float64{
 
 var groupGroupRatioMap = types.NewRWMap[string, map[string]float64]()
 
-var groupDescriptionsMap = types.NewRWMap[string, string]()
-
 var groupTypesMap = types.NewRWMap[string, GroupTypeInfo]()
 
 var groupTypeMap = types.NewRWMap[string, string]()
@@ -50,7 +48,6 @@ type GroupTypeInfo struct {
 type GroupRatioSetting struct {
 	GroupRatio              *types.RWMap[string, float64]            `json:"group_ratio"`
 	GroupGroupRatio         *types.RWMap[string, map[string]float64] `json:"group_group_ratio"`
-	GroupDescriptions       *types.RWMap[string, string]             `json:"group_descriptions"`
 	GroupSpecialUsableGroup *types.RWMap[string, map[string]string]  `json:"group_special_usable_group"`
 	GroupTypes              *types.RWMap[string, GroupTypeInfo]      `json:"group_types"`
 	GroupTypeMap            *types.RWMap[string, string]             `json:"group_type_map"`
@@ -69,7 +66,6 @@ func init() {
 		GroupSpecialUsableGroup: groupSpecialUsableGroup,
 		GroupRatio:              groupRatioMap,
 		GroupGroupRatio:         groupGroupRatioMap,
-		GroupDescriptions:       groupDescriptionsMap,
 		GroupTypes:              groupTypesMap,
 		GroupTypeMap:            groupTypeMap,
 	}
@@ -81,9 +77,6 @@ func GetGroupRatioSetting() *GroupRatioSetting {
 	if groupRatioSetting.GroupSpecialUsableGroup == nil {
 		groupRatioSetting.GroupSpecialUsableGroup = types.NewRWMap[string, map[string]string]()
 		groupRatioSetting.GroupSpecialUsableGroup.AddAll(defaultGroupSpecialUsableGroup)
-	}
-	if groupRatioSetting.GroupDescriptions == nil {
-		groupRatioSetting.GroupDescriptions = types.NewRWMap[string, string]()
 	}
 	if groupRatioSetting.GroupTypes == nil {
 		groupRatioSetting.GroupTypes = types.NewRWMap[string, GroupTypeInfo]()

@@ -102,6 +102,21 @@ export function parseUsableMap(value: string): Record<string, string> {
   })
 }
 
+export function parsePublicMap(
+  value: string,
+  descriptions: string
+): Record<string, boolean> {
+  if (!value) {
+    return Object.fromEntries(
+      Object.keys(parseUsableMap(descriptions)).map((name) => [name, true])
+    )
+  }
+  return safeJsonParse<Record<string, boolean>>(value, {
+    fallback: {},
+    silent: true,
+  })
+}
+
 export function normalizeGroupTypeAssignments(
   value: string,
   validTypeIDs: ReadonlySet<string>
@@ -120,10 +135,12 @@ export function buildGroupPricingRows(
   userUsableGroups: string,
   topupGroupRatio: string,
   groupTypeMap: string,
-  validTypeIDs: ReadonlySet<string>
+  validTypeIDs: ReadonlySet<string>,
+  groupPublic = ''
 ): GroupPricingRow[] {
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
+  const publicMap = parsePublicMap(groupPublic, userUsableGroups)
   const topupMap = parseRatioMap(topupGroupRatio)
   const typeAssignments = normalizeGroupTypeAssignments(
     groupTypeMap,
@@ -140,7 +157,7 @@ export function buildGroupPricingRows(
     name,
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
-    selectable: Object.hasOwn(usableMap, name),
+    selectable: publicMap[name] === true,
     description: String(usableMap[name] ?? ''),
     typeId: typeAssignments[name] ?? '',
   }))
@@ -152,6 +169,7 @@ export function serializeGroupPricingRows(
 ) {
   const groupRatio: Record<string, number> = {}
   const userUsableGroups: Record<string, string> = {}
+  const groupPublic: Record<string, boolean> = {}
   const topupGroupRatio: Record<string, number> = {}
   const groupTypeMap: GroupTypeMap = {}
 
@@ -159,9 +177,8 @@ export function serializeGroupPricingRows(
     const name = row.name.trim()
     if (!name) continue
     groupRatio[name] = normalizeRatio(row.ratio)
-    if (row.selectable) {
-      userUsableGroups[name] = row.description
-    }
+    userUsableGroups[name] = row.description
+    groupPublic[name] = row.selectable
     const topup = row.topupRatio.trim()
     if (topup !== '' && Number.isFinite(Number(topup))) {
       topupGroupRatio[name] = Number(topup)
@@ -174,6 +191,7 @@ export function serializeGroupPricingRows(
   return {
     GroupRatio: JSON.stringify(groupRatio, null, 2),
     UserUsableGroups: JSON.stringify(userUsableGroups, null, 2),
+    GroupPublic: JSON.stringify(groupPublic, null, 2),
     TopupGroupRatio: JSON.stringify(topupGroupRatio, null, 2),
     GroupTypeMap: serializeGroupTypeMap(groupTypeMap, validTypeIDs),
   }
@@ -182,6 +200,7 @@ export function serializeGroupPricingRows(
 export function sortGroupPricingSettings(settings: {
   GroupRatio: string
   UserUsableGroups: string
+  GroupPublic?: string
   TopupGroupRatio: string
   GroupTypes: string
   GroupTypeMap: string
@@ -193,7 +212,8 @@ export function sortGroupPricingSettings(settings: {
     settings.UserUsableGroups,
     settings.TopupGroupRatio,
     settings.GroupTypeMap,
-    validTypeIDs
+    validTypeIDs,
+    settings.GroupPublic
   )
 
   return serializeGroupPricingRows(

@@ -51,6 +51,31 @@ func TestGetUserGroupOptionsIncludesGroupTypes(t *testing.T) {
 	assert.Equal(t, "domestic", options.Types[1].ID)
 }
 
+func TestGroupVisibilityUsesExplicitPublicStateAndPreservesSpecialAccess(t *testing.T) {
+	oldDescriptions, oldPublic := setting.GroupAccessSnapshotJSON()
+	oldSpecial := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup.ReadAll()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateGroupAccessSnapshot(oldDescriptions, oldPublic))
+		rules := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup
+		rules.Clear()
+		rules.AddAll(oldSpecial)
+	})
+	public := `{"public":true,"private":false,"empty":true}`
+	require.NoError(t, setting.UpdateGroupAccessSnapshot(`{"public":"visible","private":"must not grant access","empty":""}`, &public))
+	rules := ratio_setting.GetGroupRatioSetting().GroupSpecialUsableGroup
+	rules.Clear()
+	rules.Set("special", map[string]string{"+:private": "special access", "-:public": ""})
+
+	groups := GetUserUsableGroups("")
+	assert.Equal(t, "visible", groups["public"])
+	assert.Contains(t, groups, "empty")
+	assert.NotContains(t, groups, "private")
+	groups = GetUserUsableGroups("special")
+	assert.Equal(t, "special access", groups["private"])
+	assert.NotContains(t, groups, "public")
+	assert.Contains(t, GetUserUsableGroups("private"), "private")
+}
+
 func TestGetUserGroupOptionsWithoutGroupTypes(t *testing.T) {
 	configureUserGroupOptionsTest(t)
 	require.NoError(t, ratio_setting.UpdateGroupTypesByJSONString(`{}`))
