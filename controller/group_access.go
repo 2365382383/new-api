@@ -77,3 +77,24 @@ func PatchGroupAccess(c *gin.Context) {
 	recordManageAudit(c, "group_access.patch", map[string]any{"group": input.Name})
 	common.ApiSuccess(c, nil)
 }
+
+func RenameGroup(c *gin.Context) {
+	var input model.GroupRenameRequest
+	if err := common.DecodeJson(c.Request.Body, &input); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
+		return
+	}
+	if err := model.RenameGroup(input); err != nil {
+		if errors.Is(err, model.ErrGroupRenameExists) || errors.Is(err, model.ErrGroupRenameInvalid) {
+			common.ApiErrorStatus(c, http.StatusConflict, err)
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "group.rename", map[string]any{
+		"old_name": input.OldName,
+		"new_name": input.NewName,
+	})
+	common.ApiSuccess(c, nil)
+}

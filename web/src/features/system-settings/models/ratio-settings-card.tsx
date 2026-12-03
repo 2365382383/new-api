@@ -42,7 +42,7 @@ import { AUTO_GROUP_TYPE_ID } from '@/lib/group-types'
 import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
-import { updateGroupAccess } from '../api'
+import { renameGroup, updateGroupAccess } from '../api'
 import { SettingsPageTitleStatusPortal } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import {
@@ -96,6 +96,122 @@ function sameJsonValue(left: string, right: string) {
   } catch {
     return false
   }
+}
+
+type GroupSettingsSnapshot = {
+  GroupRatio: string
+  TopupGroupRatio: string
+  UserUsableGroups: string
+  GroupPublic: string
+  GroupGroupRatio: string
+  AutoGroups: string
+  MaxTokenAutoGroups: number
+  DefaultUseAutoGroup: boolean
+  GroupSpecialUsableGroup: string
+  GroupTypes: string
+  GroupTypeMap: string
+}
+
+type GroupRename = { oldName: string; newName: string }
+
+function detectGroupRename(previous: string, next: string): GroupRename | null {
+  const previousNames = new Set(
+    Object.keys(
+      safeJsonParse<Record<string, unknown>>(previous, {
+        fallback: {},
+        silent: true,
+      })
+    )
+  )
+  const nextNames = new Set(
+    Object.keys(
+      safeJsonParse<Record<string, unknown>>(next, {
+        fallback: {},
+        silent: true,
+      })
+    )
+  )
+  const removed = [...previousNames].filter((name) => !nextNames.has(name))
+  const added = [...nextNames].filter((name) => !previousNames.has(name))
+  if (removed.length === 0 || added.length === 0) return null
+  if (removed.length !== 1 || added.length !== 1) {
+    throw new Error(
+      '一次只能重命名一个分组；请先保存当前改名，再进行新增或删除'
+    )
+  }
+  return { oldName: removed[0], newName: added[0] }
+}
+
+function renameJSONMap(raw: string, rename: GroupRename): string {
+  const value = safeJsonParse<Record<string, unknown>>(raw, {
+    fallback: {},
+    silent: true,
+  })
+  if (Object.hasOwn(value, rename.oldName)) {
+    value[rename.newName] = value[rename.oldName]
+    delete value[rename.oldName]
+  }
+  return JSON.stringify(value)
+}
+
+function renameGroupSettings(
+  snapshot: GroupSettingsSnapshot,
+  rename: GroupRename
+): GroupSettingsSnapshot {
+  const next = { ...snapshot }
+  for (const key of [
+    'GroupRatio',
+    'TopupGroupRatio',
+    'UserUsableGroups',
+    'GroupPublic',
+    'GroupTypeMap',
+  ] as const) {
+    next[key] = renameJSONMap(next[key], rename)
+  }
+
+  const nested = safeJsonParse<Record<string, Record<string, number>>>(
+    next.GroupGroupRatio,
+    { fallback: {}, silent: true }
+  )
+  if (Object.hasOwn(nested, rename.oldName)) {
+    nested[rename.newName] = nested[rename.oldName]
+    delete nested[rename.oldName]
+  }
+  for (const ratios of Object.values(nested)) {
+    if (Object.hasOwn(ratios, rename.oldName)) {
+      ratios[rename.newName] = ratios[rename.oldName]
+      delete ratios[rename.oldName]
+    }
+  }
+  next.GroupGroupRatio = JSON.stringify(nested)
+
+  const autoGroups = safeJsonParse<string[]>(next.AutoGroups, {
+    fallback: [],
+    silent: true,
+  })
+  next.AutoGroups = JSON.stringify(
+    autoGroups.map((name) => (name === rename.oldName ? rename.newName : name))
+  )
+
+  const special = safeJsonParse<Record<string, Record<string, string>>>(
+    next.GroupSpecialUsableGroup,
+    { fallback: {}, silent: true }
+  )
+  if (Object.hasOwn(special, rename.oldName)) {
+    special[rename.newName] = special[rename.oldName]
+    delete special[rename.oldName]
+  }
+  for (const rules of Object.values(special)) {
+    for (const prefix of ['+:', '-:']) {
+      const oldKey = `${prefix}${rename.oldName}`
+      if (Object.hasOwn(rules, oldKey)) {
+        rules[`${prefix}${rename.newName}`] = rules[oldKey]
+        delete rules[oldKey]
+      }
+    }
+  }
+  next.GroupSpecialUsableGroup = JSON.stringify(special)
+  return next
 }
 
 function groupAccessChanged(
@@ -634,6 +750,29 @@ export function RatioSettingsCard({
         const apiKeyMap: Record<string, string> = {
           GroupSpecialUsableGroup:
             'group_ratio_setting.group_special_usable_group',
+        }
+
+        const previousGroupSettings = groupNormalizedDefaults.current
+        const rename = detectGroupRename(
+          previousGroupSettings.GroupRatio,
+          normalized.GroupRatio
+        )
+        if (rename) {
+          await requireServerSuccess(
+            await renameGroup({
+              old_name: rename.oldName,
+              new_name: rename.newName,
+            })
+          )
+          const renamedPrevious = renameGroupSettings(
+            previousGroupSettings,
+            rename
+          )
+          groupNormalizedDefaults.current = renamedPrevious
+          groupAccessBaseline.current = {
+            descriptions: renamedPrevious.UserUsableGroups,
+            public: renamedPrevious.GroupPublic,
+          }
         }
 
         const updates = (

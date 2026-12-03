@@ -61,6 +61,17 @@ export async function updateGroupAccess(request: {
   return res.data
 }
 
+export async function renameGroup(request: {
+  old_name: string
+  new_name: string
+}) {
+  const res = await api.post<UpdateOptionResponse>(
+    '/api/option/group-access/rename',
+    request
+  )
+  return res.data
+}
+
 export async function updateSystemGroupTypeOptions(
   request: UpdateGroupTypeOptionsRequest
 ) {

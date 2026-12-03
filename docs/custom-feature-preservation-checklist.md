@@ -808,9 +808,24 @@
 - 当前位置：`model/usedata.go`、`model/log.go`、`model/main.go`、`main.go`。
 - 数据/配置：保留 `DataExportEnabled`、`DataExportInterval` 和 `quota_data` 表结构；`logs` 扩展 `node_name`，不新增统计游标或消息队列。
 - 验证入口：`model/usedata_flow_test.go` 的重算幂等回归、`model/clickhouse_log_test.go`、以及 `go test ./model ./service`。
+
+### P-46 分组名称重命名与运行引用同步
+
+- 必须保留：分组名称修改必须通过专用重命名接口完成，并在一个数据库事务内同步
+  `GroupRatio`、`UserUsableGroups`、`GroupPublic`、充值倍率、用户分组倍率、分组类型、
+  特殊可见性规则、自动分组顺序、限流规则、注册分组策略、Token 的 `Group/AutoGroups`、
+  用户分组、渠道分组、能力表和订阅分组引用。目标名称已存在、名称非法或迁移失败时
+  必须整体拒绝，不能留下删除旧名后再创建新名的中间状态。
+- 必须保留：重命名提交后失效受影响 Token 和用户缓存，刷新渠道/定价运行时快照并发布
+  选项、渠道、订阅计划同步任务；日志、任务和计费快照中的历史分组名称保持不变。
+- 当前位置：`model/group_rename.go`、`controller/group_access.go`、
+  `router/api-router.go`、`web/src/features/system-settings/models/ratio-settings-card.tsx`。
+- 验证入口：`model/group_rename_test.go`、`web/src/features/system-settings/models/__tests__/group-settings.test.tsx`、
+  `web/src/features/system-settings/models/__tests__/group-pricing-decimals.test.tsx`。
+
 ## 5. 当前审查状态
 
-- 当前保护项数量：37。
+- 当前保护项数量：38。
 - 当前条目中的路径、配置、验证入口和行为描述是唯一维护对象。
 - P-01 的 GitHub Actions、P-05 的 390px/768px/桌面响应式 smoke、P-39 的 Canvas 真实浏览器验收由用户或发布流程执行。
 - 任何后续维护只更新当前功能状态，不追加提交历史或变更时间线。

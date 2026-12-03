@@ -238,6 +238,7 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.PUT("/group-types", controller.UpdateGroupTypeOptions)
 			optionRoute.POST("/group-access/migrate", controller.MigrateGroupAccess)
 			optionRoute.POST("/group-access/rollback", controller.RollbackGroupAccess)
+			optionRoute.POST("/group-access/rename", controller.RenameGroup)
 			optionRoute.PUT("/group-access", controller.UpdateGroupAccess)
 			optionRoute.PATCH("/group-access", controller.PatchGroupAccess)
 			optionRoute.PUT("/", controller.UpdateOption)
