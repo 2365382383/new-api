@@ -17,19 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient } from '@tanstack/react-query'
-import axios, { AxiosError } from 'axios'
-import { afterEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 
 import { useAuthStore, type AuthBundle } from '../stores/auth-store'
 import {
   applyAuthRotation,
-  authClient,
-  AuthRefreshTimeoutError,
   bootstrapAuthentication,
   clearAuthenticatedClientState,
   createRefreshRunner,
   isAuthBundle,
-  refreshAuthentication,
   type AuthRefreshRuntime,
 } from './auth-session'
 
@@ -326,156 +322,5 @@ describe('authentication session coordination', () => {
     expect(queryClient.getQueryData(['account', bundle.user.id])).toBe(
       undefined
     )
-  })
-})
-
-describe('authentication refresh deadline', () => {
-  const originalAdapter = authClient.defaults.adapter
-
-  type LockRequest = (
-    name: string,
-    options: { signal: AbortSignal },
-    callback: () => Promise<unknown>
-  ) => Promise<unknown>
-
-  function mockBrowserLocks(request: LockRequest) {
-    Object.defineProperty(navigator, 'locks', {
-      configurable: true,
-      value: { request },
-    })
-  }
-
-  afterEach(() => {
-    vi.useRealTimers()
-    authClient.defaults.adapter = originalAdapter
-    Reflect.deleteProperty(navigator, 'locks')
-  })
-
-  test('a late refresh response cannot apply after the deadline signal aborts', async () => {
-    const deadline = new AbortController()
-    let accepted = false
-    let clearCount = 0
-    const runtime: AuthRefreshRuntime = {
-      request: async () => {
-        deadline.abort(new AuthRefreshTimeoutError())
-        return { status: 200, data: { success: true, data: bundle } }
-      },
-      getExpectedSID: () => bundle.session.sid,
-      parseBundle: (value) => (isAuthBundle(value) ? value : null),
-      acceptBundle: () => {
-        accepted = true
-      },
-      clear: () => {
-        clearCount += 1
-      },
-      markTransient: () => undefined,
-      wait: async () => undefined,
-      signal: deadline.signal,
-    }
-
-    const outcome = await createRefreshRunner(runtime)()
-
-    expect(outcome.kind).toBe('transient_error')
-    if (outcome.kind !== 'transient_error') throw new Error('expected timeout')
-    expect(outcome.error).toBeInstanceOf(AuthRefreshTimeoutError)
-    expect(accepted).toBe(false)
-    expect(clearCount).toBe(0)
-  })
-
-  test('retries a timed-out HTTP refresh once and preserves the session', async () => {
-    useAuthStore.getState().auth.setBundle(bundle)
-    const refreshed: AuthBundle = {
-      ...bundle,
-      access_token: 'refreshed-access',
-    }
-    const lockRequests = vi.fn<LockRequest>((_name, _options, callback) =>
-      callback()
-    )
-    mockBrowserLocks(lockRequests)
-    const requestSignals: Array<AbortSignal | undefined> = []
-    let requestCount = 0
-
-    authClient.defaults.adapter = async (config) => {
-      requestCount += 1
-      const signal = config.signal as AbortSignal | undefined
-      requestSignals.push(signal)
-      if (requestCount === 1) {
-        throw new AxiosError('timeout', 'ECONNABORTED', config)
-      }
-      return {
-        data: { success: true, data: refreshed },
-        status: 200,
-        statusText: 'OK',
-        headers: {},
-        config,
-      }
-    }
-
-    const outcome = await refreshAuthentication()
-
-    expect(outcome.kind).toBe('authenticated')
-    expect(requestCount).toBe(2)
-    expect(requestSignals.every(Boolean)).toBe(true)
-    expect(lockRequests).toHaveBeenCalledTimes(1)
-    expect(useAuthStore.getState().auth.accessToken).toBe('refreshed-access')
-    expect(useAuthStore.getState().auth.user).toBe(bundle.user)
-  })
-
-  test('stops waiting for a held auth-refresh lock without clearing the session', async () => {
-    useAuthStore.getState().auth.setBundle(bundle)
-    let requestCount = 0
-
-    axios.defaults.adapter = async () => {
-      requestCount += 1
-      throw new Error('refresh should not start while the lock is held')
-    }
-    mockBrowserLocks((_name, options) => {
-      return new Promise((_resolve, reject) => {
-        options.signal.addEventListener('abort', () => {
-          reject(new DOMException('The operation was aborted.', 'AbortError'))
-        })
-      })
-    })
-
-    vi.useFakeTimers()
-    const refreshPromise = refreshAuthentication()
-    await vi.advanceTimersByTimeAsync(5_000)
-    const outcome = await refreshPromise
-
-    expect(outcome.kind).toBe('transient_error')
-    if (outcome.kind !== 'transient_error') throw new Error('expected timeout')
-    expect(outcome.error).toBeInstanceOf(AuthRefreshTimeoutError)
-    expect(requestCount).toBe(0)
-    expect(useAuthStore.getState().auth.accessToken).toBe('access-token')
-    expect(useAuthStore.getState().auth.user).toBe(bundle.user)
-  })
-
-  test('does not retry after the total refresh deadline aborts', async () => {
-    useAuthStore.getState().auth.setBundle(bundle)
-    mockBrowserLocks((_name, _options, callback) => callback())
-    let requestCount = 0
-
-    authClient.defaults.adapter = (config) => {
-      requestCount += 1
-      const signal = config.signal as AbortSignal
-      return new Promise((_resolve, reject) => {
-        signal.addEventListener(
-          'abort',
-          () => reject(new AxiosError('canceled', 'ERR_CANCELED', config)),
-          { once: true }
-        )
-      })
-    }
-
-    vi.useFakeTimers()
-    const refreshPromise = refreshAuthentication()
-    await vi.advanceTimersByTimeAsync(20_000)
-    const outcome = await refreshPromise
-
-    expect(outcome.kind).toBe('transient_error')
-    if (outcome.kind !== 'transient_error') throw new Error('expected timeout')
-    expect(outcome.error).toBeInstanceOf(AuthRefreshTimeoutError)
-    expect(requestCount).toBe(1)
-    expect(useAuthStore.getState().auth.accessToken).toBe('access-token')
   })
 })

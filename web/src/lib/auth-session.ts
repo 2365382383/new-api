@@ -51,7 +51,6 @@ export interface AuthRefreshRuntime {
   markTransient: () => void
   wait: (delay: number) => Promise<void>
   isCurrent?: () => boolean
-  signal?: AbortSignal
 }
 
 export interface AuthTokenRotation {
@@ -68,17 +67,7 @@ export class AuthRotationError extends Error {
   }
 }
 
-export class AuthRefreshTimeoutError extends Error {
-  constructor(cause?: unknown) {
-    super(
-      'Authentication refresh timed out',
-      cause === undefined ? undefined : { cause }
-    )
-    this.name = 'AuthRefreshTimeoutError'
-  }
-}
-
-export const authClient = axios.create({
+const authClient = axios.create({
   baseURL: '',
   withCredentials: true,
   headers: {
@@ -88,9 +77,6 @@ export const authClient = axios.create({
 })
 
 const refreshRaceDelays = [80, 200, 500] as const
-const authRefreshTotalTimeoutMs = 20_000
-const authRefreshLockTimeoutMs = 5_000
-const authRefreshRequestTimeoutMs = 10_000
 let refreshPromise: Promise<RefreshOutcome> | null = null
 let authEpoch = 0
 
@@ -161,41 +147,6 @@ function isAuthTokenRotation(value: unknown): value is AuthTokenRotation {
   )
 }
 
-type LinkedTimeoutSignal = {
-  signal: AbortSignal
-  dispose: () => void
-}
-
-function createLinkedTimeoutSignal(
-  deadlineSignal: AbortSignal,
-  timeoutMs: number,
-  reason: unknown
-): LinkedTimeoutSignal {
-  const controller = new AbortController()
-  const abortFromDeadline = () => {
-    if (!controller.signal.aborted) {
-      controller.abort(deadlineSignal.reason)
-    }
-  }
-  const timeoutId = setTimeout(() => {
-    if (!controller.signal.aborted) controller.abort(reason)
-  }, timeoutMs)
-
-  if (deadlineSignal.aborted) {
-    abortFromDeadline()
-  } else {
-    deadlineSignal.addEventListener('abort', abortFromDeadline, { once: true })
-  }
-
-  return {
-    signal: controller.signal,
-    dispose: () => {
-      clearTimeout(timeoutId)
-      deadlineSignal.removeEventListener('abort', abortFromDeadline)
-    },
-  }
-}
-
 export function applyAuthBundle(
   bundle: AuthBundle,
   synchronizeTabs = true
@@ -264,18 +215,12 @@ export function createRefreshRunner(
     kind: 'transient_error',
     error: new AuthRefreshSupersededError(),
   })
-  const transientFromCancellation = (): RefreshOutcome => ({
-    kind: 'transient_error',
-    error: runtime.signal?.reason ?? new AuthRefreshTimeoutError(),
-  })
   const run = async (
     raceAttempt: number,
     allowMismatchRetry: boolean
   ): Promise<RefreshOutcome> => {
-    if (runtime.signal?.aborted) return transientFromCancellation()
     if (runtime.isCurrent && !runtime.isCurrent()) return superseded()
     const response = await runtime.request(runtime.getExpectedSID())
-    if (runtime.signal?.aborted) return transientFromCancellation()
     if (runtime.isCurrent && !runtime.isCurrent()) return superseded()
     const responseData = isRecord(response.data) ? response.data : undefined
     const code =
@@ -329,8 +274,7 @@ export function createRefreshRunner(
 }
 
 async function requestRefresh(
-  expectedSID?: string,
-  signal?: AbortSignal
+  expectedSID?: string
 ): Promise<AuthRefreshHTTPResponse> {
   try {
     const response = await authClient.post(
@@ -338,8 +282,6 @@ async function requestRefresh(
       undefined,
       {
         headers: expectedSID ? { 'X-Auth-Session': expectedSID } : undefined,
-        signal,
-        timeout: authRefreshRequestTimeoutMs,
       }
     )
     return { status: response.status, data: response.data }
@@ -348,20 +290,14 @@ async function requestRefresh(
     return {
       status: error.response?.status ?? 0,
       data: error.response?.data,
-      error:
-        error.code === 'ECONNABORTED' && !signal?.aborted
-          ? new AuthRefreshTimeoutError(error)
-          : error,
+      error,
     }
   }
 }
 
-async function executeRefreshRunner(
-  refreshEpoch: number,
-  deadlineSignal: AbortSignal
-): Promise<RefreshOutcome> {
+function runRefresh(refreshEpoch: number): Promise<RefreshOutcome> {
   return createRefreshRunner({
-    request: (expectedSID) => requestRefresh(expectedSID, deadlineSignal),
+    request: requestRefresh,
     getExpectedSID: () => useAuthStore.getState().auth.session?.sid,
     parseBundle: (value) => (isAuthBundle(value) ? value : null),
     acceptBundle: (bundle) => applyAuthBundle(bundle, false),
@@ -375,82 +311,24 @@ async function executeRefreshRunner(
     markTransient: () => useAuthStore.getState().auth.setBootstrapState('idle'),
     wait: waitForRefreshRace,
     isCurrent: () => authEpoch === refreshEpoch,
-    signal: deadlineSignal,
   })()
-}
-
-function isRequestTimeoutOutcome(outcome: RefreshOutcome): boolean {
-  return (
-    outcome.kind === 'transient_error' &&
-    outcome.error instanceof AuthRefreshTimeoutError
-  )
-}
-
-async function runRefreshWithSingleRetry(
-  refreshEpoch: number,
-  deadlineSignal: AbortSignal
-): Promise<RefreshOutcome> {
-  let outcome = await executeRefreshRunner(refreshEpoch, deadlineSignal)
-  if (isRequestTimeoutOutcome(outcome) && !deadlineSignal.aborted) {
-    outcome = await executeRefreshRunner(refreshEpoch, deadlineSignal)
-  }
-  return outcome
 }
 
 async function performRefreshWithBrowserLock(
   refreshEpoch: number
 ): Promise<RefreshOutcome> {
-  const deadlineController = new AbortController()
-  const deadlineTimer = setTimeout(() => {
-    deadlineController.abort(new AuthRefreshTimeoutError())
-  }, authRefreshTotalTimeoutMs)
-  let lockSignal: LinkedTimeoutSignal | null = null
-
   try {
     if (typeof navigator === 'undefined' || !navigator.locks) {
-      return await runRefreshWithSingleRetry(
-        refreshEpoch,
-        deadlineController.signal
-      )
+      return runRefresh(refreshEpoch)
     }
-    lockSignal = createLinkedTimeoutSignal(
-      deadlineController.signal,
-      authRefreshLockTimeoutMs,
-      new AuthRefreshTimeoutError()
+    return navigator.locks.request(
+      'new-api:auth-refresh',
+      { mode: 'exclusive' },
+      () => runRefresh(refreshEpoch)
     )
-    const activeLockSignal = lockSignal
-    try {
-      return await navigator.locks.request(
-        'new-api:auth-refresh',
-        { mode: 'exclusive', signal: activeLockSignal.signal },
-        () => {
-          // The lock timeout only guards acquisition. Once this callback owns
-          // the lock, release it when the refresh completes or the total
-          // deadline cancels its HTTP request.
-          activeLockSignal.dispose()
-          return runRefreshWithSingleRetry(
-            refreshEpoch,
-            deadlineController.signal
-          )
-        }
-      )
-    } finally {
-      activeLockSignal.dispose()
-    }
   } catch (error: unknown) {
     useAuthStore.getState().auth.setBootstrapState('idle')
-    let refreshError = error
-    if (
-      deadlineController.signal.aborted &&
-      deadlineController.signal.reason instanceof Error
-    ) {
-      refreshError = deadlineController.signal.reason
-    } else if (lockSignal?.signal.aborted) {
-      refreshError = new AuthRefreshTimeoutError(error)
-    }
-    return { kind: 'transient_error', error: refreshError }
-  } finally {
-    clearTimeout(deadlineTimer)
+    return { kind: 'transient_error', error }
   }
 }
 

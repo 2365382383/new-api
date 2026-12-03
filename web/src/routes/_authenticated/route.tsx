@@ -17,29 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { useTranslation } from 'react-i18next'
 
-import { ErrorState } from '@/components/error-state'
 import { AuthenticatedLayout } from '@/components/layout'
-import {
-  AuthRefreshTimeoutError,
-  resolveAuthentication,
-  type RefreshOutcome,
-} from '@/lib/auth-session'
+import { resolveAuthentication } from '@/lib/auth-session'
 import { useAuthStore } from '@/stores/auth-store'
-
-function AuthenticatedRouteError(props: { error?: unknown }) {
-  const { t } = useTranslation()
-  const isTimeout = props.error instanceof AuthRefreshTimeoutError
-
-  return (
-    <ErrorState
-      title={isTimeout ? t('Request failed') : t('Oops! Something went wrong')}
-      description={t('Please try again later.')}
-      onRetry={() => window.location.reload()}
-    />
-  )
-}
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
@@ -47,15 +28,11 @@ export const Route = createFileRoute('/_authenticated')({
     // present. That skip is an optimization for public pages and must not
     // decide a protected route, so resolve against the server before
     // redirecting. An in-memory session returns without a request.
-    const authOutcome: RefreshOutcome = await resolveAuthentication()
+    await resolveAuthentication()
 
     const { auth } = useAuthStore.getState()
 
     if (!auth.user || !auth.accessToken) {
-      if (authOutcome.kind === 'transient_error') {
-        throw new AuthRefreshTimeoutError(authOutcome.error)
-      }
-
       throw redirect({
         to: '/sign-in',
         search: { redirect: location.href },
@@ -63,5 +40,4 @@ export const Route = createFileRoute('/_authenticated')({
     }
   },
   component: AuthenticatedLayout,
-  errorComponent: AuthenticatedRouteError,
 })
