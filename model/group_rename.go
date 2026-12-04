@@ -27,18 +27,10 @@ type groupRenameOption struct {
 	Value string
 }
 
-type groupRenameToken struct {
-	ID                int
-	Key               string
-	Group             string
-	AutoGroups        string
-	AutoGroupsChanged bool
-}
-
 func RenameGroup(request GroupRenameRequest) error {
 	oldName := strings.TrimSpace(request.OldName)
 	newName := strings.TrimSpace(request.NewName)
-	if oldName == "" || newName == "" || oldName != request.OldName || newName != request.NewName || oldName == newName || utf8.RuneCountInString(newName) > 64 {
+	if oldName == "" || newName == "" || oldName != request.OldName || newName != request.NewName || oldName == newName || strings.Contains(newName, ",") || utf8.RuneCountInString(newName) > 64 {
 		return ErrGroupRenameInvalid
 	}
 	if strings.EqualFold(oldName, "auto") || strings.EqualFold(newName, "auto") || oldName == "default" {
@@ -48,35 +40,10 @@ func RenameGroup(request GroupRenameRequest) error {
 	groupRenameMutex <- struct{}{}
 	defer func() { <-groupRenameMutex }()
 
-	var tokens []groupRenameToken
-	if err := DB.Table("tokens").Select("id, "+commonKeyCol+", "+commonGroupCol+", auto_groups").Where(commonGroupCol+" = ? OR auto_groups LIKE ? ESCAPE '!'", oldName, likeContains(oldName)).Find(&tokens).Error; err != nil {
-		return err
-	}
-	for index := range tokens {
-		groups, err := decodeAutoGroups(tokens[index].AutoGroups)
-		if err != nil {
-			return fmt.Errorf("token %d has invalid auto groups: %w", tokens[index].ID, err)
-		}
-		if containsGroup(groups, oldName) && containsGroup(groups, newName) {
-			return fmt.Errorf("%w: token %d auto groups already contain %q", ErrGroupRenameExists, tokens[index].ID, newName)
-		}
-		if renamed, changed := renameGroupInList(groups, oldName, newName); changed {
-			tokens[index].AutoGroupsChanged = true
-			tokens[index].AutoGroups, err = encodeAutoGroups(renamed)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	for _, token := range tokens {
-		if err := invalidateTokenCacheForMutation(token.Key); err != nil {
-			return fmt.Errorf("invalidate token cache: %w", err)
-		}
-	}
-
 	var changedOptions []groupRenameOption
 	var affectedUserIDs []int
 	var affectedPlanIDs []int
+	var affectedTokenKeys []string
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		optionKeys := []string{
 			"GroupRatio", "UserUsableGroups", GroupPublicOptionKey, "TopupGroupRatio",
@@ -154,42 +121,42 @@ func RenameGroup(request GroupRenameRequest) error {
 		}
 
 		var users []User
-		if err := tx.Select("id").Where(commonGroupCol+" = ?", oldName).Find(&users).Error; err != nil {
+		if err := tx.Select("id").Where(groupRenameMatch(commonGroupCol), oldName).Find(&users).Error; err != nil {
 			return err
 		}
 		for _, user := range users {
 			affectedUserIDs = append(affectedUserIDs, user.Id)
 		}
-		if err := tx.Model(&User{}).Where(commonGroupCol+" = ?", oldName).Update("group", newName).Error; err != nil {
+		if err := tx.Model(&User{}).Where(groupRenameMatch(commonGroupCol), oldName).Update("group", newName).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&Ability{}).Where(commonGroupCol+" = ?", oldName).Update("group", newName).Error; err != nil {
+		if err := tx.Model(&Ability{}).Where(groupRenameMatch(commonGroupCol), oldName).Update("group", newName).Error; err != nil {
 			return err
 		}
 		var affectedPlans []SubscriptionPlan
-		if err := tx.Select("id").Where("upgrade_group = ? OR downgrade_group = ? OR applicable_group = ?", oldName, oldName, oldName).Find(&affectedPlans).Error; err != nil {
+		if err := tx.Select("id").Where(groupRenameMatch("upgrade_group")+" OR "+groupRenameMatch("downgrade_group")+" OR "+groupRenameMatch("applicable_group"), oldName, oldName, oldName).Find(&affectedPlans).Error; err != nil {
 			return err
 		}
 		for _, plan := range affectedPlans {
 			affectedPlanIDs = append(affectedPlanIDs, plan.Id)
 		}
-		if err := tx.Model(&SubscriptionPlan{}).Where("upgrade_group = ?", oldName).Update("upgrade_group", newName).Error; err != nil {
+		if err := tx.Model(&SubscriptionPlan{}).Where(groupRenameMatch("upgrade_group"), oldName).Update("upgrade_group", newName).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&SubscriptionPlan{}).Where("downgrade_group = ?", oldName).Update("downgrade_group", newName).Error; err != nil {
+		if err := tx.Model(&SubscriptionPlan{}).Where(groupRenameMatch("downgrade_group"), oldName).Update("downgrade_group", newName).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&SubscriptionPlan{}).Where("applicable_group = ?", oldName).Update("applicable_group", newName).Error; err != nil {
+		if err := tx.Model(&SubscriptionPlan{}).Where(groupRenameMatch("applicable_group"), oldName).Update("applicable_group", newName).Error; err != nil {
 			return err
 		}
 		for _, column := range []string{"upgrade_group", "prev_user_group", "downgrade_group", "applicable_group"} {
-			if err := tx.Model(&UserSubscription{}).Where(column+" = ?", oldName).Update(column, newName).Error; err != nil {
+			if err := tx.Model(&UserSubscription{}).Where(groupRenameMatch(column), oldName).Update(column, newName).Error; err != nil {
 				return err
 			}
 		}
 
 		var channels []Channel
-		if err := tx.Select("id, "+commonGroupCol).Where(commonGroupCol+" <> ?", "").Find(&channels).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id", "group").Where(commonGroupCol+" LIKE ? ESCAPE '!'", likeContains(oldName)).Find(&channels).Error; err != nil {
 			return err
 		}
 		for _, channel := range channels {
@@ -201,20 +168,45 @@ func RenameGroup(request GroupRenameRequest) error {
 				return err
 			}
 		}
+		// Read and write each affected binding under the same transaction lock.
+		// Auto snapshots are decoded so escaped names and JSON order are preserved.
+		var tokens []Token
+		if err := lockForUpdate(tx).Select("id", "key", "group", "auto_groups").
+			Where(groupRenameMatch(commonGroupCol)+" OR auto_groups <> ''", oldName).
+			Order("id").Find(&tokens).Error; err != nil {
+			return err
+		}
 		for _, token := range tokens {
 			updates := map[string]any{}
 			if token.Group == oldName {
 				updates["group"] = newName
 			}
-			if token.AutoGroupsChanged {
-				updates["auto_groups"] = token.AutoGroups
+			groups, err := decodeAutoGroups(token.AutoGroups)
+			if err != nil {
+				return fmt.Errorf("token %d has invalid auto groups: %w", token.Id, err)
 			}
-			if len(updates) > 0 {
-				if err := tx.Model(&Token{}).Where("id = ?", token.ID).Updates(updates).Error; err != nil {
+			if containsGroup(groups, oldName) && containsGroup(groups, newName) {
+				return fmt.Errorf("%w: token %d auto groups already contain %q", ErrGroupRenameExists, token.Id, newName)
+			}
+			if groups, changed := renameGroupInList(groups, oldName, newName); changed {
+				encoded, err := encodeAutoGroups(groups)
+				if err != nil {
 					return err
 				}
+				updates["auto_groups"] = encoded
 			}
+			if len(updates) == 0 {
+				continue
+			}
+			if err := fenceTokenMetadataCache(token.Key); err != nil {
+				return fmt.Errorf("invalidate token cache: %w", err)
+			}
+			if err := tx.Model(&token).Updates(updates).Error; err != nil {
+				return err
+			}
+			affectedTokenKeys = append(affectedTokenKeys, token.Key)
 		}
+
 		return nil
 	})
 	if err != nil {
@@ -225,23 +217,29 @@ func RenameGroup(request GroupRenameRequest) error {
 	for _, option := range changedOptions {
 		entries = append(entries, optionMapEntry{key: option.Key, value: option.Value})
 	}
-	if err := updateOptionMapBatch(entries); err != nil {
-		return err
+	// The database write has committed. Record cache errors while still
+	// refreshing the other views and publishing the change to other nodes.
+	var refreshErr error
+	refreshErr = errors.Join(refreshErr, updateOptionMapBatch(entries))
+	for _, key := range affectedTokenKeys {
+		refreshErr = errors.Join(refreshErr, fenceTokenMetadataCache(key))
 	}
 	for _, userID := range affectedUserIDs {
-		if err := invalidateUserCache(userID); err != nil {
-			return err
-		}
+		refreshErr = errors.Join(refreshErr, invalidateUserCache(userID))
 	}
 	if len(affectedPlanIDs) > 0 {
-		if err := PurgeSubscriptionPlanCache(); err != nil {
-			return err
-		}
+		refreshErr = errors.Join(refreshErr, PurgeSubscriptionPlanCache())
 	}
 	InitChannelCache()
 	BumpSyncTopic(SyncTopicOptions)
 	BumpSyncTopic(SyncTopicChannels)
-	BumpSyncTopic(SyncTopicSubscriptionPlans)
+	if len(affectedPlanIDs) > 0 {
+		BumpSyncTopic(SyncTopicSubscriptionPlans)
+	}
+	if refreshErr != nil {
+		return fmt.Errorf("group renamed in database, but cache refresh failed: %w", refreshErr)
+	}
+
 	return nil
 }
 
@@ -307,6 +305,14 @@ func containsGroup(groups []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// MySQL commonly uses a case- and accent-insensitive collation for group names.
+func groupRenameMatch(column string) string {
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		return "CAST(" + column + " AS BINARY) = CAST(? AS BINARY)"
+	}
+	return column + " = ?"
 }
 
 func likeContains(value string) string {
@@ -402,6 +408,9 @@ func renameStringMapOption(options *map[string]Option, key, oldName, newName str
 	if err != nil || !exists {
 		return err
 	}
+	if _, exists := values[oldName]; !exists {
+		return nil
+	}
 	renameMapKey(values, oldName, newName)
 	return setRenamedOption(options, key, values, changed)
 }
@@ -414,6 +423,9 @@ func renameBoolMapOption(options *map[string]Option, key, oldName, newName strin
 	values := make(map[string]bool)
 	if err := common.UnmarshalJsonStr(raw, &values); err != nil || values == nil {
 		return fmt.Errorf("invalid option %s", key)
+	}
+	if _, exists := values[oldName]; !exists {
+		return nil
 	}
 	renameMapKey(values, oldName, newName)
 	return setRenamedOption(options, key, values, changed)

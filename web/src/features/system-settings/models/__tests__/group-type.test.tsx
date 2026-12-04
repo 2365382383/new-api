@@ -17,13 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -146,60 +140,6 @@ describe('group type settings', () => {
       )
       await waitFor(() =>
         expect(definitions).toHaveAttribute('aria-invalid', 'true')
-      )
-      expect(put).not.toHaveBeenCalled()
-    } finally {
-      rendered.unmount()
-      client.clear()
-    }
-  })
-
-  it('renames a configured group through the dedicated atomic endpoint', async () => {
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: {
-        success: true,
-        data: Object.entries(groupDefaults).map(([key, value]) => ({
-          key,
-          value: String(value),
-        })),
-      },
-    })
-    const post = vi
-      .spyOn(api, 'post')
-      .mockResolvedValue({ data: { success: true, message: '' } })
-    const put = vi.spyOn(api, 'put').mockResolvedValue({
-      data: { success: true, message: '' },
-    })
-    const client = new QueryClient({
-      defaultOptions: {
-        queries: { retry: false },
-        mutations: { retry: false },
-      },
-    })
-    const rendered = render(
-      <QueryClientProvider client={client}>
-        <SettingsFixture />
-      </QueryClientProvider>
-    )
-    try {
-      const user = userEvent.setup()
-      const vipRow = screen.getByDisplayValue('vip').closest('tr')
-      if (!vipRow) throw new Error('Expected the vip group row')
-      const groupName = within(vipRow).getByRole('textbox', {
-        name: 'Group name',
-        exact: true,
-      })
-      expect(groupName).toHaveValue('vip')
-      fireEvent.change(groupName, { target: { value: 'vip-renamed' } })
-      await user.click(
-        screen.getByRole('button', { name: 'Save group settings' })
-      )
-
-      await waitFor(() =>
-        expect(post).toHaveBeenCalledWith('/api/option/group-access/rename', {
-          old_name: 'vip',
-          new_name: 'vip-renamed',
-        })
       )
       expect(put).not.toHaveBeenCalled()
     } finally {

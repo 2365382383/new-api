@@ -56,18 +56,24 @@ const tokenCacheFenceSeconds = 10
 // writes to the database: it raises the fence and drops the cached hash so no
 // reader can act on (or re-publish) the pre-mutation state.
 func invalidateTokenCacheForMutation(key string) error {
+	if err := fenceTokenMetadataCache(key); err != nil {
+		return err
+	}
+	if !common.RedisEnabled || key == "" {
+		return nil
+	}
+	return invalidateRedisBillingTokenQuota(key)
+}
+
+func fenceTokenMetadataCache(key string) error {
 	if !common.RedisEnabled || key == "" {
 		return nil
 	}
 	ctx := context.Background()
-	err := common.RDB.Set(ctx, getTokenCacheFenceKey(key), 1, time.Duration(tokenCacheFenceSeconds)*time.Second).Err()
-	if err != nil {
+	if err := common.RDB.Set(ctx, getTokenCacheFenceKey(key), 1, time.Duration(tokenCacheFenceSeconds)*time.Second).Err(); err != nil {
 		return err
 	}
-	if err := common.RDB.Del(ctx, getTokenCacheKey(key)).Err(); err != nil {
-		return err
-	}
-	return invalidateRedisBillingTokenQuota(key)
+	return common.RDB.Del(ctx, getTokenCacheKey(key)).Err()
 }
 
 // cacheInitToken publishes database metadata when the hash is cold or fails

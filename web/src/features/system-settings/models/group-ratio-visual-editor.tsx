@@ -117,6 +117,7 @@ type GroupRatioVisualEditorProps = {
   onSectionChange: (section: GroupSettingsSection) => void
   defaultUseAutoGroupField: ReactNode
   groupRatio: string
+  savedGroupNames?: ReadonlySet<string>
   topupGroupRatio: string
   userUsableGroups: string
   groupPublic: string
@@ -236,6 +237,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   onSectionChange,
   defaultUseAutoGroupField,
   groupRatio,
+  savedGroupNames,
   topupGroupRatio,
   userUsableGroups,
   groupPublic,
@@ -337,6 +339,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
       <TabsContent value='pricing' keepMounted>
         <GroupPricingTable
           groupRatio={groupRatio}
+          savedGroupNames={savedGroupNames}
           userUsableGroups={userUsableGroups}
           groupPublic={groupPublic}
           topupGroupRatio={topupGroupRatio}
@@ -447,6 +450,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 
 type GroupPricingTableProps = {
   groupRatio: string
+  savedGroupNames?: ReadonlySet<string>
   userUsableGroups: string
   groupPublic: string
   topupGroupRatio: string
@@ -459,6 +463,7 @@ type GroupPricingTableProps = {
 
 function GroupPricingTable({
   groupRatio,
+  savedGroupNames,
   userUsableGroups,
   groupPublic,
   topupGroupRatio,
@@ -861,6 +866,7 @@ function GroupPricingTable({
                   <Input
                     value={row.name}
                     aria-label={t('Group name')}
+                    readOnly={savedGroupNames?.has(row.name)}
                     onChange={(event) =>
                       updateRow(row._id, 'name', event.target.value)
                     }

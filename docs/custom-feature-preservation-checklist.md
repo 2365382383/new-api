@@ -811,15 +811,18 @@
 
 ### P-46 分组名称重命名与运行引用同步
 
-- 必须保留：分组名称修改必须通过专用重命名接口完成，并在一个数据库事务内同步
+- 必须保留：通过 `POST /api/option/group-access/rename` 传入 `old_name` 和 `new_name`。
+  每次请求在一个数据库事务内同步
   `GroupRatio`、`UserUsableGroups`、`GroupPublic`、充值倍率、用户分组倍率、分组类型、
   特殊可见性规则、自动分组顺序、限流规则、注册分组策略、Token 的 `Group/AutoGroups`、
   用户分组、渠道分组、能力表和订阅分组引用。目标名称已存在、名称非法或迁移失败时
   必须整体拒绝，不能留下删除旧名后再创建新名的中间状态。
 - 必须保留：重命名提交后失效受影响 Token 和用户缓存，刷新渠道/定价运行时快照并发布
   选项、渠道、订阅计划同步任务；日志、任务和计费快照中的历史分组名称保持不变。
+- 管理操作：处理多组改名时依次调用接口，每次回读确认后再提交下一组。分组表中已保存
+  的名称为只读，新增分组仍可输入名称。
 - 当前位置：`model/group_rename.go`、`controller/group_access.go`、
-  `router/api-router.go`、`web/src/features/system-settings/models/ratio-settings-card.tsx`。
+  `router/api-router.go`、`web/src/features/system-settings/models/group-ratio-visual-editor.tsx`。
 - 验证入口：`model/group_rename_test.go`、`web/src/features/system-settings/models/__tests__/group-settings.test.tsx`、
   `web/src/features/system-settings/models/__tests__/group-pricing-decimals.test.tsx`。
 
