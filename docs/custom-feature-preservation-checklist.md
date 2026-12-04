@@ -108,6 +108,8 @@
 
 - 必须保留：`UserUsableGroups` 保存每个分组唯一的一份说明；`GroupPublic` 保存默认
   公开布尔值。取消公开不得删除说明，修改说明不得改变公开状态。
+- 必须保留：分组说明和公开状态的管理接口允许具备 `option:write` 权限的超级管理员访问令牌
+  调用，仍须同时检查超级管理员身份；未授权或过期的令牌必须被拒绝。
 - 必须保留：旧版 `group_ratio_setting.group_descriptions` 及其数据直接忽略，不读取、
   不迁移、不合并；迁移只按旧 `UserUsableGroups` 的键生成公开状态。
 - 当前位置：`service/group.go`、`setting/user_usable_group.go`、`model/group_access.go`、
@@ -121,7 +123,8 @@
   请求体为 `{"legacy_readers_stopped":true}`；迁移只按当时 `UserUsableGroups` 的键
   生成 `GroupPublic`；旧 `group_ratio_setting.group_descriptions` 保持原样且不参与运行。
 - 验证入口：`web/src/features/system-settings/models/__tests__/group-settings.test.tsx`、
-  `service/group_test.go`、`model/group_access_test.go`。
+  `service/group_test.go`、`model/group_access_test.go`、`middleware/auth_test.go`、
+  `router/access_token_scope_test.go`。
 
 ### P-11 分组可见性、定价接口脱敏与使用日志分组选择
 

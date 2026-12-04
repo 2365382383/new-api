@@ -446,6 +446,57 @@ func middlewareBearerRequest(router *gin.Engine, path, token string) *httptest.R
 	return response
 }
 
+func TestGroupAccessRoutesRequireRootAndOptionWrite(t *testing.T) {
+	setupDashboardAuthMiddlewareTest(t)
+	gin.SetMode(gin.TestMode)
+	root := createMiddlewarePATUser(t, "group-access-root", "group-access-root-legacy")
+	admin := createMiddlewarePATUser(t, "group-access-admin", "group-access-admin-legacy")
+	require.NoError(t, model.DB.Model(root).Update("role", common.RoleRootUser).Error)
+	require.NoError(t, model.DB.Model(admin).Update("role", common.RoleAdminUser).Error)
+	rootWriter, _ := createMiddlewareScopedToken(t, root.Id, 0, "option:write")
+	rootReader, _ := createMiddlewareScopedToken(t, root.Id, 0, "option:read")
+	adminWriter, _ := createMiddlewareScopedToken(t, admin.Id, 0, "option:write")
+	expired, _ := createMiddlewareScopedToken(t, root.Id, time.Now().Unix()-1, "option:write")
+
+	engine := gin.New()
+	routes := []struct{ method, path string }{
+		{http.MethodPatch, "/api/option/group-access"},
+		{http.MethodPut, "/api/option/group-access"},
+		{http.MethodPost, "/api/option/group-access/migrate"},
+		{http.MethodPost, "/api/option/group-access/rollback"},
+	}
+	for _, route := range routes {
+		engine.Handle(route.method, route.path, RootAuth(), func(c *gin.Context) {
+			c.JSON(http.StatusOK, gin.H{"success": true})
+		})
+	}
+	for _, route := range routes {
+		for _, test := range []struct {
+			name, token, code string
+			status            int
+		}{
+			{name: "root with write scope", token: rootWriter, status: http.StatusOK},
+			{name: "root without write scope", token: rootReader, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED"},
+			{name: "non-root with write scope", token: adminWriter, status: http.StatusForbidden, code: "AUTH_INSUFFICIENT_PRIVILEGE"},
+			{name: "expired root token", token: expired, status: http.StatusUnauthorized, code: "ACCESS_TOKEN_EXPIRED"},
+			{name: "missing token", status: http.StatusUnauthorized},
+		} {
+			t.Run(route.method+" "+route.path+"/"+test.name, func(t *testing.T) {
+				request := httptest.NewRequest(route.method, route.path, nil)
+				if test.token != "" {
+					request.Header.Set("Authorization", "Bearer "+test.token)
+				}
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, request)
+				assert.Equal(t, test.status, response.Code, response.Body.String())
+				if test.code != "" {
+					assert.Contains(t, response.Body.String(), `"code":"`+test.code+`"`)
+				}
+			})
+		}
+	}
+}
+
 func TestCanvasRequiresLiveBrowserSession(t *testing.T) {
 	setupDashboardAuthMiddlewareTest(t)
 	user := createMiddlewarePATUser(t, "canvas-session", "canvas-old-pat")
