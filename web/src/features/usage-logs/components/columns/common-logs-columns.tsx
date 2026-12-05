@@ -58,6 +58,7 @@ import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
   decodeBillingExprB64,
+  getLogGroup,
   getTieredBillingSummary,
   hasAnyCacheTokens,
   parseLogOther,
@@ -660,8 +661,7 @@ export function useCommonLogsColumns(
 
         const other = parseLogOther(log.other)
         const displayName = sensitiveVisible ? tokenName : '••••'
-        let group = log.group
-        if (!group) group = other?.group || ''
+        const group = getLogGroup(log, other)
         const groupRatio = getGroupRatio(other)
 
         return (

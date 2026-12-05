@@ -128,6 +128,44 @@ it('shows model mismatch evidence when tapping the mobile model badge', async ()
   expect(within(dialog).getByText('unexpected-model')).toBeVisible()
 })
 
+it('shows the routed group instead of auto for a failed attempt', () => {
+  renderLogs({
+    logs: [
+      {
+        ...log,
+        type: 5,
+        group: 'auto',
+        other: JSON.stringify({
+          admin_info: {
+            request_policy: [
+              {
+                attempt: 1,
+                channel_id: 121,
+                group: 'GPT-FastUltra-企业',
+                elapsed_ms: 95,
+                decision: {
+                  action: 'retry',
+                  reason: 'retry_status_matched',
+                  source: 'global',
+                },
+              },
+            ],
+          },
+        }),
+      },
+    ],
+  })
+
+  expect(
+    screen.getByRole('button', {
+      name: 'Group: GPT-FastUltra-企业',
+    })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Group: auto' })
+  ).not.toBeInTheDocument()
+})
+
 it('ignores legacy top-level model diagnostics', () => {
   renderLogs({
     logs: [

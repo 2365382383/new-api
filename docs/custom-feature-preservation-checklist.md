@@ -136,11 +136,17 @@
   分组；过滤必须使用副本，不能污染共享的定价缓存。
 - 必须保留：使用日志的分组筛选来自定价接口的可见分组；历史 URL 中仍存在的分组值
   仍可显示，不应因下拉框改造丢失筛选状态。
+- 必须保留：Auto 请求的失败日志展示本次实际路由分组；同一日志存在
+  `request_policy` 时使用最近一次带分组的路由记录，无路由证据时回退到日志原分组，
+  不能把历史 `auto` 入口分组当作失败分组展示。
 - 当前位置：`service/group.go`、`controller/pricing.go`、
   `controller/pricing_test.go`、`web/src/features/pricing/**`、
-  `web/src/features/usage-logs/components/common-logs-filter-bar.tsx`。
-- 验证入口：`controller/pricing_test.go`；未来合并应追加普通用户、同名私有分组和
-  管理员三类接口断言。
+  `web/src/features/usage-logs/components/common-logs-filter-bar.tsx`、
+  `web/src/features/usage-logs/lib/format.ts`、使用日志桌面列、移动卡片和详情弹窗。
+- 验证入口：`controller/pricing_test.go`、
+  `web/src/features/usage-logs/lib/__tests__/request-group.test.ts`、
+  `web/src/features/usage-logs/components/__tests__/mobile-card.test.tsx`；未来合并应追加
+  普通用户、同名私有分组和管理员三类接口断言。
 
 ### P-12 日志保留保护与工具附加费标记
 

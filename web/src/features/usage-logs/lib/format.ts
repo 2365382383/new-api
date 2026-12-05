@@ -170,6 +170,23 @@ export function parseLogOther(other: string): LogOtherData | null {
   }
 }
 
+/**
+ * Returns the group used by the request attempt. Historical Auto failures may
+ * have the entry group in `log.group`, while request policy retains the group
+ * selected by routing.
+ */
+export function getLogGroup(
+  log: Pick<UsageLog, 'group' | 'other'>,
+  other: LogOtherData | null = parseLogOther(log.other)
+): string {
+  const policy = other?.admin_info?.request_policy
+  for (let index = (policy?.length ?? 0) - 1; index >= 0; index--) {
+    const group = policy?.[index]?.group?.trim()
+    if (group) return group
+  }
+  return log.group?.trim() || other?.group?.trim() || ''
+}
+
 export interface LogStatusDisplay {
   label: string
   variant: StatusBadgeProps['variant']

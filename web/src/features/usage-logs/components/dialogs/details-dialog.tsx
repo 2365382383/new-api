@@ -63,6 +63,7 @@ import {
   getFirstResponseTimeColor,
   getResponseTimeColor,
   getReasoningEffortVariant,
+  getLogGroup,
   logTokenName,
   renderAuditContent,
   renderLogContent,
@@ -510,6 +511,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
   const typeConfig = getLogTypeConfig(props.log.type)
+  const displayGroup = getLogGroup(props.log, other)
 
   const isViolation = isViolationFeeLog(other)
   const isRefund = props.log.type === 6
@@ -734,12 +736,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
             />
           )}
 
-          {(props.log.group || other?.group) && (
-            <DetailRow
-              label={t('Group')}
-              value={props.log.group || other?.group || ''}
-              mono
-            />
+          {displayGroup && (
+            <DetailRow label={t('Group')} value={displayGroup} mono />
           )}
 
           {showAdminIp && (
