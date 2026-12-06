@@ -630,9 +630,23 @@ func (t *Task) UpdateQuota() error {
 // without the other, otherwise a retry could refund the wrong source.
 func (t *Task) UpdateQuotaAndPrivateData() error {
 	return DB.Model(t).Updates(map[string]any{
-		"quota":        t.Quota,
-		"private_data": t.PrivateData,
+		"quota":                  t.Quota,
+		"private_data":           t.PrivateData,
+		"billing_review_pending": t.BillingReviewPending,
 	}).Error
+}
+
+// ClaimBillingAdjustment serializes terminal adjustments with recovery.
+func (t *Task) ClaimBillingAdjustment() (bool, error) {
+	result := DB.Model(&Task{}).Where("id = ? AND quota = ? AND billing_review_pending = ?", t.ID, t.Quota, false).
+		Update("billing_review_pending", true)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	if result.RowsAffected > 0 {
+		t.BillingReviewPending = true
+	}
+	return result.RowsAffected > 0, nil
 }
 
 // UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).

@@ -4,11 +4,50 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMixedPreconsumeUsesCurrentWalletBalance(t *testing.T) {
+	truncate(t)
+	server := miniredis.RunT(t)
+	oldEnabled, oldBatch, oldClient := common.RedisEnabled, common.BatchUpdateEnabled, common.RDB
+	common.RedisEnabled, common.BatchUpdateEnabled = true, true
+	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		_ = common.RDB.Close()
+		common.RedisEnabled, common.BatchUpdateEnabled, common.RDB = oldEnabled, oldBatch, oldClient
+	})
+
+	const userID = 9372
+	seedUser(t, userID, 10)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", userID).
+		Updates(map[string]any{"auth_version": 1, "group": "default"}).Error)
+	seedSubscriptionPlan(t, 9373, true)
+	seedSubscriptionWithPlan(t, 9374, userID, 9373, 100, 99, true)
+
+	wallet := &relaycommon.RelayInfo{RequestId: "audit-wallet", UserId: userID,
+		IsPlayground: true, UsingGroup: "default", OriginModelName: "audit",
+		UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}}
+	_, apiErr := NewBillingSession(newBillingTestContext(0), wallet, 8)
+	require.Nil(t, apiErr)
+
+	mixed := &relaycommon.RelayInfo{RequestId: "audit-mixed", UserId: userID,
+		IsPlayground: true, UsingGroup: "default", OriginModelName: "audit",
+		UserSetting: dto.UserSetting{BillingPreference: "subscription_first"}}
+	_, apiErr = NewBillingSession(newBillingTestContext(0), mixed, 4)
+	require.NotNil(t, apiErr)
+	require.Equal(t, 403, apiErr.StatusCode)
+	quota, err := model.RedisBillingUserQuota(userID)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, quota)
+	require.EqualValues(t, 99, getSubscriptionUsed(t, 9374))
+}
 
 type billingSettlementFixture struct {
 	userID    int

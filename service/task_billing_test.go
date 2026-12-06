@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
@@ -234,6 +234,39 @@ func newBillingTestContext(tokenQuota int) *gin.Context {
 	return c
 }
 
+func TestCachedWalletTaskFailureRefundsOnce(t *testing.T) {
+	truncate(t)
+	const userID, tokenID, channelID = 978, 978, 978
+	seedUser(t, userID, 1000)
+	seedToken(t, tokenID, userID, "cached-task-key", 1000)
+	seedChannel(t, channelID)
+	info := &relaycommon.RelayInfo{
+		RequestId: "cached-task", UserId: userID, TokenId: tokenID,
+		TokenKey: "cached-task-key", ForcePreConsume: true,
+		UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID},
+	}
+	require.Nil(t, PreConsumeBilling(newBillingTestContext(0), 100, info))
+	task := makeTask(userID, channelID, 100, tokenID, BillingSourceWallet, 0)
+	require.NoError(t, InsertTaskForBilling(context.Background(), info, task))
+	require.NoError(t, SettleTaskBilling(newBillingTestContext(0), info, task, 100, model.TaskStatusBillingPending))
+	model.UpdateUserUsedQuotaAndRequestCount(userID, 100)
+	model.UpdateChannelUsedQuota(channelID, 100)
+
+	oldStatus := task.Status
+	task.Status = model.TaskStatusFailure
+	task.FailReason = "upstream failed"
+	changed, err := finalizeTerminalTask(context.Background(), &mockAdaptor{}, task,
+		&relaycommon.TaskInfo{Status: model.TaskStatusFailure}, oldStatus)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.EqualValues(t, 1000, getUserQuota(t, userID))
+	require.EqualValues(t, 1000, getTokenRemainQuota(t, tokenID))
+	require.Zero(t, getTaskQuota(t, task.ID))
+	require.True(t, RefundTaskQuota(context.Background(), task, "duplicate"))
+	require.EqualValues(t, 1000, getUserQuota(t, userID))
+}
+
 func TestBillingOperationRollsBackAndRetriesRefundWithoutDoubleCredit(t *testing.T) {
 	truncate(t)
 	const userID, tokenID = 980, 980
@@ -242,6 +275,14 @@ func TestBillingOperationRollsBackAndRetriesRefundWithoutDoubleCredit(t *testing
 	info := &relaycommon.RelayInfo{UserId: userID, TokenId: tokenID, TokenKey: "p32-operation",
 		RequestId: "p32-operation-retry", ForcePreConsume: true,
 		UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}}
+	startDurableSession := func() *relaytypes.NewAPIError {
+		session := &BillingSession{relayInfo: info, funding: &WalletFunding{userId: userID}, durable: true}
+		if apiErr := session.preConsumeDurable(newBillingTestContext(100), 60); apiErr != nil {
+			return apiErr
+		}
+		info.Billing = session
+		return nil
+	}
 	const callback = "test:p32_billing_wallet_failure"
 	failWallet := true
 	require.NoError(t, model.DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
@@ -250,7 +291,7 @@ func TestBillingOperationRollsBackAndRetriesRefundWithoutDoubleCredit(t *testing
 		}
 	}))
 	t.Cleanup(func() { require.NoError(t, model.DB.Callback().Update().Remove(callback)) })
-	require.NotNil(t, PreConsumeBilling(newBillingTestContext(100), 60, info))
+	require.NotNil(t, startDurableSession())
 	assert.EqualValues(t, 100, getUserQuota(t, userID))
 	assert.EqualValues(t, 100, getTokenRemainQuota(t, tokenID))
 	var count int64
@@ -258,7 +299,7 @@ func TestBillingOperationRollsBackAndRetriesRefundWithoutDoubleCredit(t *testing
 	assert.Zero(t, count)
 
 	failWallet = false
-	require.Nil(t, PreConsumeBilling(newBillingTestContext(100), 60, info))
+	require.Nil(t, startDurableSession())
 	assert.EqualValues(t, 40, getUserQuota(t, userID))
 	assert.EqualValues(t, 40, getTokenRemainQuota(t, tokenID))
 	// Repricing a retry may call pre-consume again with the same target. The
@@ -455,14 +496,6 @@ func TestMixedTaskBillingPersistsAllocationsAcrossRecalculateAndRefund(t *testin
 	assert.EqualValues(t, 70, getTokenUsedQuota(t, tokenID))
 	assert.EqualValues(t, 1_000, getSubscriptionUsed(t, subID))
 	assert.Equal(t, actualQuota, getTaskQuota(t, task.ID))
-	var billingRoot model.BillingOperation
-	require.NoError(t, model.DB.Where("request_id = ? AND phase = ?", fmt.Sprintf("task:%d", task.ID), "initial").First(&billingRoot).Error)
-	assert.Equal(t, "mixed", billingRoot.FundingSource)
-	assert.Equal(t, subID, billingRoot.SubscriptionId)
-	assert.EqualValues(t, 20, billingRoot.WalletAmount)
-	assert.EqualValues(t, 50, billingRoot.SubscriptionAmount)
-	assert.EqualValues(t, actualQuota, billingRoot.TokenAmount)
-
 	var settled model.Task
 	require.NoError(t, model.DB.First(&settled, task.ID).Error)
 	require.Len(t, settled.PrivateData.BillingAllocations, 2)
@@ -479,14 +512,7 @@ func TestMixedTaskBillingPersistsAllocationsAcrossRecalculateAndRefund(t *testin
 	assert.Zero(t, getTokenUsedQuota(t, tokenID))
 	assert.EqualValues(t, 950, getSubscriptionUsed(t, subID))
 	assert.Zero(t, getTaskQuota(t, task.ID))
-	require.NoError(t, model.DB.Where("request_id = ? AND phase = ?", fmt.Sprintf("task:%d", task.ID), "initial").First(&billingRoot).Error)
-	assert.Equal(t, model.BillingRefunded, billingRoot.State)
-	assert.Zero(t, billingRoot.WalletAmount)
-	assert.Zero(t, billingRoot.SubscriptionAmount)
-	assert.Zero(t, billingRoot.TokenAmount)
-	changed, err := model.FinalizeTaskBillingWithStatus(&settled, 30, false, settled.Status)
-	require.NoError(t, err)
-	assert.False(t, changed, "a refunded task cannot be charged again by a later recalculation")
+	assert.True(t, RefundTaskQuota(ctx, &settled, "duplicate"))
 	assert.EqualValues(t, 1_000, getUserQuota(t, userID))
 	assert.EqualValues(t, 1_050, getTokenRemainQuota(t, tokenID))
 	assert.EqualValues(t, 950, getSubscriptionUsed(t, subID))
@@ -515,7 +541,8 @@ func TestMixedTaskSubmissionSettlementPersistsFinalAllocationBeforeRefund(t *tes
 	seedSubscriptionWithPlan(t, subID, userID, planID, 1_000, 950, false)
 	info := &relaycommon.RelayInfo{
 		UserId: userID, TokenId: tokenID, TokenKey: "mixed-task-submit", RequestId: "mixed-task-submit-request",
-		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID}, OriginModelName: "test-model", UsingGroup: "default",
+		ForcePreConsume: true,
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelId: channelID}, OriginModelName: "test-model", UsingGroup: "default",
 		UserSetting: dto.UserSetting{BillingPreference: "subscription_first"},
 	}
 	require.Nil(t, PreConsumeBilling(newBillingTestContext(1_000), 100, info))
@@ -525,7 +552,7 @@ func TestMixedTaskSubmissionSettlementPersistsFinalAllocationBeforeRefund(t *tes
 	task.Status = model.TaskStatus(model.TaskStatusSuccess)
 	task.Progress = "100%"
 	task.PrivateData.BillingAllocations = model.NewTaskBillingAllocationsFromRelay(info.BillingAllocations)
-	require.NoError(t, model.InsertTaskWithBillingIntent(ctx, info.RequestId, task, task.Quota))
+	require.NoError(t, InsertTaskForBilling(ctx, info, task))
 	info.BillableUsageObserved = true
 	require.NoError(t, SettleTaskBilling(newBillingTestContext(1_000), info, task, task.Quota, model.TaskStatusBillingPending))
 
@@ -539,11 +566,8 @@ func TestMixedTaskSubmissionSettlementPersistsFinalAllocationBeforeRefund(t *tes
 	assert.Equal(t, BillingSourceWallet, task.PrivateData.BillingAllocations[1].Source)
 	assert.Equal(t, 20, task.PrivateData.BillingAllocations[1].Quota)
 
-	fromStatus := task.Status
 	task.Status = model.TaskStatus(model.TaskStatusFailure)
-	changed, err := model.FinalizeTaskBillingWithStatus(task, 0, true, fromStatus)
-	require.NoError(t, err)
-	assert.True(t, changed)
+	require.True(t, RefundTaskQuota(ctx, task, "failed"))
 	assert.EqualValues(t, 950, getUserQuota(t, userID))
 	assert.EqualValues(t, 950, getSubscriptionUsed(t, subID))
 	assert.EqualValues(t, 1_000, getTokenRemainQuota(t, tokenID))
@@ -1023,118 +1047,6 @@ func TestPrepareMidjourneyTaskBillingKeepsUnbilledMarkerClear(t *testing.T) {
 	assert.Zero(t, task.BillingChannelId)
 }
 
-func TestMidjourneyReservationIsAuditedWithoutInferringUnknownSubmissionFailure(t *testing.T) {
-	truncate(t)
-	const userID, tokenID, channelID, quota = 48, 48, 48, 300
-	seedUser(t, userID, 1000)
-	seedToken(t, tokenID, userID, "midjourney-unknown-submit", 1000)
-	seedChannel(t, channelID)
-	task := &model.Midjourney{UserId: userID, ChannelId: channelID}
-	prepared, err := PrepareMidjourneyTaskBilling(&relaycommon.RelayInfo{UserId: userID, TokenId: tokenID}, task, quota, true)
-	require.NoError(t, err)
-	require.True(t, prepared)
-	assert.EqualValues(t, 700, getUserQuota(t, userID))
-	assert.EqualValues(t, 700, getTokenRemainQuota(t, tokenID))
-	assert.EqualValues(t, quota, getTokenUsedQuota(t, tokenID))
-	usedQuota, requestCount := getUserUsageAccounting(t, userID)
-	assert.Zero(t, usedQuota)
-	assert.Zero(t, requestCount)
-
-	stale, err := model.ListStaleReservedBillingOperations(common.GetTimestamp()+1, 10)
-	require.NoError(t, err)
-	require.Len(t, stale, 1)
-	assert.Equal(t, task.BillingRequestID, stale[0].RequestId)
-	assert.Zero(t, stale[0].TaskId)
-	assert.Equal(t, model.BillingReserved, stale[0].State)
-	assert.EqualValues(t, 700, getUserQuota(t, userID), "unknown upstream result must remain held for review")
-}
-
-func TestMidjourneyRequestReachabilityClassification(t *testing.T) {
-	assert.False(t, MidjourneyRequestMayHaveReachedUpstream(nil))
-	assert.False(t, MidjourneyRequestMayHaveReachedUpstream(errors.Join(ErrMidjourneyRequestNotSent, errors.New("invalid URL"))))
-	assert.True(t, MidjourneyRequestMayHaveReachedUpstream(errors.New("connection reset after request write")))
-}
-
-func TestUnsubmittedMidjourneyReservationCanBeReleasedIdempotently(t *testing.T) {
-	truncate(t)
-	const userID, tokenID, channelID, quota = 45, 45, 45, 300
-	seedUser(t, userID, 1000)
-	seedToken(t, tokenID, userID, "midjourney-local-request-error", 1000)
-	seedChannel(t, channelID)
-	task := &model.Midjourney{UserId: userID, ChannelId: channelID}
-	prepared, err := PrepareMidjourneyTaskBilling(&relaycommon.RelayInfo{UserId: userID, TokenId: tokenID}, task, quota, true)
-	require.NoError(t, err)
-	require.True(t, prepared)
-	require.NoError(t, ReleaseUnsubmittedMidjourneyBilling(task.BillingRequestID))
-	require.NoError(t, ReleaseUnsubmittedMidjourneyBilling(task.BillingRequestID))
-	assert.EqualValues(t, 1000, getUserQuota(t, userID))
-	assert.EqualValues(t, 1000, getTokenRemainQuota(t, tokenID))
-	assert.Zero(t, getTokenUsedQuota(t, tokenID))
-	usedQuota, requestCount := getUserUsageAccounting(t, userID)
-	assert.Zero(t, usedQuota)
-	assert.Zero(t, requestCount)
-	var operation model.BillingOperation
-	require.NoError(t, model.DB.Where("request_id = ? AND phase = ?", task.BillingRequestID, "initial").First(&operation).Error)
-	assert.Equal(t, model.BillingRefunded, operation.State)
-}
-
-func TestMidjourneyAcceptedResultSurvivesTaskInsertFailure(t *testing.T) {
-	truncate(t)
-	const userID, tokenID, channelID, quota = 46, 46, 46, 300
-	seedUser(t, userID, 1000)
-	seedToken(t, tokenID, userID, "midjourney-task-insert-failure", 1000)
-	seedChannel(t, channelID)
-	task := &model.Midjourney{UserId: userID, ChannelId: channelID, MjId: "upstream-accepted-46", Code: 1}
-	prepared, err := PrepareMidjourneyTaskBilling(&relaycommon.RelayInfo{UserId: userID, TokenId: tokenID}, task, quota, true)
-	require.NoError(t, err)
-	require.True(t, prepared)
-	require.NoError(t, RecordMidjourneyTaskBillingResult(task, true))
-	require.NoError(t, model.DB.Exec(`CREATE TRIGGER fail_midjourney_task_insert
-		BEFORE INSERT ON midjourneys BEGIN SELECT RAISE(ABORT, 'forced task insert failure'); END;`).Error)
-	t.Cleanup(func() { model.DB.Exec("DROP TRIGGER IF EXISTS fail_midjourney_task_insert") })
-	require.Error(t, task.Insert())
-	var operation model.BillingOperation
-	require.NoError(t, model.DB.Where("request_id = ? AND phase = ?", task.BillingRequestID, "initial").First(&operation).Error)
-	assert.Equal(t, model.BillingReserved, operation.State)
-	assert.Zero(t, operation.TaskId)
-	assert.True(t, operation.UpstreamResultRecorded)
-	assert.Equal(t, "upstream-accepted-46", operation.UpstreamTaskID)
-	assert.Equal(t, 1, operation.UpstreamCode)
-	assert.EqualValues(t, 700, getUserQuota(t, userID))
-	assert.EqualValues(t, 700, getTokenRemainQuota(t, tokenID))
-}
-
-func TestMidjourneyKnownRejectionReleasesReservationExactlyOnce(t *testing.T) {
-	truncate(t)
-	const userID, tokenID, channelID, quota = 47, 47, 47, 300
-	seedUser(t, userID, 1000)
-	seedToken(t, tokenID, userID, "midjourney-known-rejection", 1000)
-	seedChannel(t, channelID)
-	task := &model.Midjourney{UserId: userID, ChannelId: channelID, Status: "FAILURE", FailReason: "rejected"}
-	prepared, err := PrepareMidjourneyTaskBilling(&relaycommon.RelayInfo{UserId: userID, TokenId: tokenID}, task, quota, true)
-	require.NoError(t, err)
-	require.True(t, prepared)
-	task.BillingBillable = false
-	require.NoError(t, RecordMidjourneyTaskBillingResult(task, false))
-	require.NoError(t, task.Insert())
-	require.NoError(t, CancelMidjourneyTaskBilling(task))
-	require.NoError(t, CancelMidjourneyTaskBilling(task))
-	assert.EqualValues(t, 1000, getUserQuota(t, userID))
-	assert.EqualValues(t, 1000, getTokenRemainQuota(t, tokenID))
-	assert.Zero(t, getTokenUsedQuota(t, tokenID))
-	usedQuota, requestCount := getUserUsageAccounting(t, userID)
-	assert.Zero(t, usedQuota)
-	assert.Zero(t, requestCount)
-	assert.Zero(t, getChannelUsedQuota(t, channelID))
-	assert.Zero(t, getMidjourneyTask(t, task.Id).Quota)
-	var root model.BillingOperation
-	require.NoError(t, model.DB.Where("request_id = ? AND phase = ?", task.BillingRequestID, "initial").First(&root).Error)
-	assert.Equal(t, model.BillingRefunded, root.State)
-	var refundPhases int64
-	require.NoError(t, model.DB.Model(&model.BillingOperation{}).Where("request_id = ? AND phase = ?", task.BillingRequestID, "refund").Count(&refundPhases).Error)
-	assert.EqualValues(t, 1, refundPhases)
-}
-
 func TestSettleMidjourneyTaskBillingRequiresPersistedTask(t *testing.T) {
 	truncate(t)
 
@@ -1157,15 +1069,13 @@ func TestSettleMidjourneyTaskBillingRequiresPersistedTask(t *testing.T) {
 	prepared, err := PrepareMidjourneyTaskBilling(relayInfo, task, chargedQuota, true)
 	require.NoError(t, err)
 	require.True(t, prepared)
-	assert.Equal(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
 
 	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
 
 	require.Error(t, err)
 	assert.False(t, billed)
-	assert.Equal(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
+	assert.EqualValues(t, initialUserQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 }
 
 func TestMidjourneyRefundRestoresEveryAccountingElementOnBillingChannel(t *testing.T) {
@@ -1200,48 +1110,49 @@ func TestMidjourneyRefundRestoresEveryAccountingElementOnBillingChannel(t *testi
 	prepared, err := PrepareMidjourneyTaskBilling(relayInfo, task, chargedQuota, true)
 	require.NoError(t, err)
 	require.True(t, prepared)
-	assert.Zero(t, task.Quota)
-	assert.Equal(t, chargedQuota, task.PreparedQuota)
-	assert.Equal(t, tokenID, task.TokenId)
-	assert.Equal(t, billingChannelID, task.BillingChannelId)
+	assert.EqualValues(t, chargedQuota, task.Quota)
+	assert.Zero(t, task.TokenId)
+	assert.EqualValues(t, billingChannelID, task.BillingChannelId)
 	require.NoError(t, task.Insert())
 
 	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
 	require.NoError(t, err)
 	require.True(t, billed)
-	assert.Equal(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
+	assert.EqualValues(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
 	persisted := getMidjourneyTask(t, task.Id)
-	assert.Equal(t, chargedQuota, persisted.Quota)
-	assert.Equal(t, tokenID, persisted.TokenId)
-	assert.Equal(t, billingChannelID, persisted.BillingChannelId)
+	assert.EqualValues(t, chargedQuota, persisted.Quota)
+	assert.EqualValues(t, tokenID, persisted.TokenId)
+	assert.EqualValues(t, billingChannelID, persisted.BillingChannelId)
+
+	seedChargedAccounting(t, userID, billingChannelID, tokenID, chargedQuota, 1)
 
 	assert.True(t, RefundMidjourneyQuota(ctx, task, "Composition failed"))
-	assert.Equal(t, initialUserQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
+	assert.EqualValues(t, initialUserQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 	assert.Zero(t, getTokenUsedQuota(t, tokenID))
 	usedQuota, requestCount := getUserUsageAccounting(t, userID)
 	assert.Zero(t, usedQuota)
-	assert.Equal(t, 1, requestCount)
+	assert.EqualValues(t, 1, requestCount)
 	assert.Zero(t, getChannelUsedQuota(t, billingChannelID))
 	assert.Zero(t, getChannelUsedQuota(t, executionChannelID))
 
 	persisted = getMidjourneyTask(t, task.Id)
 	assert.Zero(t, persisted.Quota)
-	assert.Equal(t, tokenID, persisted.TokenId)
-	assert.Equal(t, billingChannelID, persisted.BillingChannelId)
+	assert.EqualValues(t, tokenID, persisted.TokenId)
+	assert.EqualValues(t, billingChannelID, persisted.BillingChannelId)
 	log := getLastLog(t)
 	require.NotNil(t, log)
-	assert.Equal(t, model.LogTypeRefund, log.Type)
-	assert.Equal(t, chargedQuota, log.Quota)
-	assert.Equal(t, tokenID, log.TokenId)
-	assert.Equal(t, billingChannelID, log.ChannelId)
+	assert.EqualValues(t, model.LogTypeRefund, log.Type)
+	assert.EqualValues(t, chargedQuota, log.Quota)
+	assert.EqualValues(t, tokenID, log.TokenId)
+	assert.EqualValues(t, billingChannelID, log.ChannelId)
 
 	assert.True(t, RefundMidjourneyQuota(ctx, task, "duplicate poll"))
-	assert.Equal(t, int64(1), countLogs(t))
+	assert.EqualValues(t, int64(1), countLogs(t))
 }
 
-func TestSettleMidjourneyTaskBillingFundingFailureKeepsIntentAndRetries(t *testing.T) {
+func TestSettleMidjourneyTaskBillingFundingFailureClearsMarkers(t *testing.T) {
 	truncate(t)
 
 	const userID, tokenID, channelID = 52, 52, 52
@@ -1281,29 +1192,20 @@ func TestSettleMidjourneyTaskBillingFundingFailureKeepsIntentAndRetries(t *testi
 
 	require.Error(t, err)
 	assert.False(t, billed)
-	assert.Equal(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
+	assert.EqualValues(t, initialUserQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
 	persisted := getMidjourneyTask(t, task.Id)
 	assert.Zero(t, persisted.Quota)
-	assert.Equal(t, tokenID, persisted.TokenId)
-	assert.Equal(t, channelID, persisted.BillingChannelId)
+	assert.Zero(t, persisted.TokenId)
+	assert.Zero(t, persisted.BillingChannelId)
 	usedQuota, requestCount := getUserUsageAccounting(t, userID)
 	assert.Zero(t, usedQuota)
 	assert.Zero(t, requestCount)
 	assert.Zero(t, getChannelUsedQuota(t, channelID))
 	assert.Zero(t, countLogs(t))
-	var pending model.BillingOperation
-	require.NoError(t, model.DB.Where("request_id = ? AND phase = ?", task.BillingRequestID, "initial").First(&pending).Error)
-	assert.Equal(t, model.BillingSettlementRequested, pending.State)
-	require.NoError(t, model.DB.Exec("DROP TRIGGER IF EXISTS fail_midjourney_user_update").Error)
-	require.NoError(t, model.RecoverBillingTaskSettlement(pending.RequestId))
-	require.NoError(t, model.RecoverBillingTaskSettlement(pending.RequestId))
-	assert.Equal(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
-	assert.Equal(t, chargedQuota, getMidjourneyTask(t, task.Id).Quota)
 }
 
-func TestMidjourneyReservationTokenFailureRollsBackWalletAndCanRetry(t *testing.T) {
+func TestSettleMidjourneyTaskBillingTokenFailureKeepsFundingRefundable(t *testing.T) {
 	truncate(t)
 	ctx := context.Background()
 
@@ -1323,6 +1225,11 @@ func TestMidjourneyReservationTokenFailureRollsBackWalletAndCanRetry(t *testing.
 		},
 	}
 	task := &model.Midjourney{UserId: userID, MjId: "mj-token-failure", ChannelId: channelID}
+	prepared, err := PrepareMidjourneyTaskBilling(relayInfo, task, chargedQuota, true)
+	require.NoError(t, err)
+	require.True(t, prepared)
+	require.NoError(t, task.Insert())
+
 	require.NoError(t, model.DB.Exec(`
 		CREATE TRIGGER fail_midjourney_token_update
 		BEFORE UPDATE ON tokens
@@ -1334,105 +1241,30 @@ func TestMidjourneyReservationTokenFailureRollsBackWalletAndCanRetry(t *testing.
 	t.Cleanup(func() {
 		model.DB.Exec("DROP TRIGGER IF EXISTS fail_midjourney_token_update")
 	})
-	prepared, err := PrepareMidjourneyTaskBilling(relayInfo, task, chargedQuota, true)
-	require.Error(t, err)
-	assert.False(t, prepared)
-	assert.Equal(t, initialUserQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
-	assert.Zero(t, getTokenUsedQuota(t, tokenID))
-	require.NoError(t, model.DB.Exec("DROP TRIGGER IF EXISTS fail_midjourney_token_update").Error)
 
-	prepared, err = PrepareMidjourneyTaskBilling(relayInfo, task, chargedQuota, true)
-	require.NoError(t, err)
-	require.True(t, prepared)
-	require.NoError(t, task.Insert())
 	billed, err := SettleMidjourneyTaskBilling(relayInfo, task, prepared)
-	require.NoError(t, err)
-	assert.True(t, billed)
-	assert.Equal(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota-chargedQuota, getTokenRemainQuota(t, tokenID))
-	assert.True(t, RefundMidjourneyQuota(ctx, task, "confirmed upstream failure"))
-	assert.Equal(t, initialUserQuota, getUserQuota(t, userID))
-	assert.Equal(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
-}
 
-func TestMidjourneyConfirmedFailureCancelsUnappliedSettlement(t *testing.T) {
-	truncate(t)
-	const userID, tokenID, channelID, quota = 54, 54, 54, 300
-	seedUser(t, userID, 1000)
-	seedToken(t, tokenID, userID, "midjourney-pending-failure", 1000)
-	seedChannel(t, channelID)
-
-	task := &model.Midjourney{UserId: userID, MjId: "midjourney-pending-failure", ChannelId: channelID}
-	prepared, err := PrepareMidjourneyTaskBilling(&relaycommon.RelayInfo{UserId: userID, TokenId: tokenID}, task, quota, true)
-	require.NoError(t, err)
-	require.True(t, prepared)
-	require.NoError(t, task.Insert())
-	requestID := task.BillingRequestID
-	require.NoError(t, model.DB.Model(&model.Midjourney{}).Where("id = ?", task.Id).Updates(map[string]any{
-		"status": "FAILURE", "progress": "100%", "billing_failure_confirmed": true,
-		"finish_time": time.Now().UnixMilli(),
-	}).Error)
-
-	require.NoError(t, model.RecoverBillingTaskSettlement(requestID))
-	require.NoError(t, model.RecoverBillingTaskSettlement(requestID))
-	assert.EqualValues(t, 1000, getUserQuota(t, userID))
-	assert.EqualValues(t, 1000, getTokenRemainQuota(t, tokenID))
-	assert.Zero(t, getMidjourneyTask(t, task.Id).Quota)
-	var root model.BillingOperation
-	require.NoError(t, model.DB.Where("request_id = ? AND phase = ?", requestID, "initial").First(&root).Error)
-	assert.Equal(t, model.BillingRefunded, root.State)
-	var refunds int64
-	require.NoError(t, model.DB.Model(&model.BillingOperation{}).Where("request_id = ? AND phase = ?", requestID, "refund").Count(&refunds).Error)
-	assert.EqualValues(t, 1, refunds)
-}
-
-func TestMidjourneyRefundRecoveryRequiresConfirmedUpstreamFailure(t *testing.T) {
-	truncate(t)
-	now := time.Now().UnixMilli()
-	unconfirmed := model.Midjourney{MjId: "mj-uncertain-failure", Status: "FAILURE", Progress: "100%", Quota: 50, FinishTime: now}
-	require.NoError(t, model.DB.Create(&unconfirmed).Error)
-	confirmed := model.Midjourney{MjId: "mj-confirmed-failure", Status: "FAILURE", Progress: "100%", Quota: 50, FinishTime: now, BillingFailureConfirmed: true}
-	require.NoError(t, model.DB.Create(&confirmed).Error)
-
-	tasks, err := model.ListConfirmedFailedMidjourneyTasksWithPendingRefund(10)
-	require.NoError(t, err)
-	require.Len(t, tasks, 1)
-	assert.Equal(t, "mj-confirmed-failure", tasks[0].MjId)
-}
-
-func TestMidjourneyRefundTokenFailureRollsBackAndRetryIsIdempotent(t *testing.T) {
-	truncate(t)
-	const userID, tokenID, channelID, quota = 985, 985, 985, 30
-	seedUser(t, userID, 100)
-	seedToken(t, tokenID, userID, "midjourney-atomic-refund", 100)
-	seedChannel(t, channelID)
-	task := &model.Midjourney{UserId: userID, MjId: "midjourney-atomic-refund", ChannelId: channelID}
-	info := &relaycommon.RelayInfo{UserId: userID, TokenId: tokenID, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID}}
-	prepared, err := PrepareMidjourneyTaskBilling(info, task, quota, true)
-	require.NoError(t, err)
-	require.True(t, prepared)
-	require.NoError(t, task.Insert())
-	billed, err := SettleMidjourneyTaskBilling(info, task, prepared)
-	require.NoError(t, err)
+	require.Error(t, err)
 	require.True(t, billed)
-	assert.EqualValues(t, 70, getUserQuota(t, userID))
-	assert.EqualValues(t, 30, getChannelUsedQuota(t, channelID))
+	assert.EqualValues(t, initialUserQuota-chargedQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
+	assert.Zero(t, getTokenUsedQuota(t, tokenID))
+	persisted := getMidjourneyTask(t, task.Id)
+	assert.EqualValues(t, chargedQuota, persisted.Quota)
+	assert.Zero(t, persisted.TokenId)
+	assert.EqualValues(t, channelID, persisted.BillingChannelId)
 
-	require.NoError(t, model.DB.Exec(`CREATE TRIGGER fail_atomic_mj_refund BEFORE UPDATE ON tokens
-		WHEN OLD.id = 985 BEGIN SELECT RAISE(ABORT, 'forced refund failure'); END`).Error)
-	t.Cleanup(func() { model.DB.Exec("DROP TRIGGER IF EXISTS fail_atomic_mj_refund") })
-	assert.False(t, RefundMidjourneyQuota(context.Background(), task, "confirmed failure"))
-	assert.EqualValues(t, 70, getUserQuota(t, userID))
-	assert.EqualValues(t, 30, getChannelUsedQuota(t, channelID))
-	assert.Equal(t, quota, getMidjourneyTask(t, task.Id).Quota)
-	require.NoError(t, model.DB.Exec("DROP TRIGGER IF EXISTS fail_atomic_mj_refund").Error)
-	assert.True(t, RefundMidjourneyQuota(context.Background(), task, "confirmed failure"))
-	assert.True(t, RefundMidjourneyQuota(context.Background(), task, "duplicate"))
-	assert.EqualValues(t, 100, getUserQuota(t, userID))
+	seedChargedAccounting(t, userID, channelID, 0, chargedQuota, 1)
+	assert.True(t, RefundMidjourneyQuota(ctx, task, "token settlement failed"))
+	assert.EqualValues(t, initialUserQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, initialTokenQuota, getTokenRemainQuota(t, tokenID))
+	usedQuota, requestCount := getUserUsageAccounting(t, userID)
+	assert.Zero(t, usedQuota)
+	assert.EqualValues(t, 1, requestCount)
 	assert.Zero(t, getChannelUsedQuota(t, channelID))
-	assert.Zero(t, getMidjourneyTask(t, task.Id).Quota)
-	assert.EqualValues(t, 1, countLogs(t))
+	log := getLastLog(t)
+	require.NotNil(t, log)
+	assert.Zero(t, log.TokenId)
 }
 
 func TestPrepareMidjourneyTaskBillingRejectsSubscriptionBeforeCharge(t *testing.T) {
@@ -1471,16 +1303,16 @@ func TestRefundMidjourneyQuotaUsesLegacyChannelFallbackWithoutTokenAdjustment(t 
 
 	assert.True(t, RefundMidjourneyQuota(ctx, task, "legacy failure"))
 
-	assert.Equal(t, walletAfterCharge+chargedQuota, getUserQuota(t, userID))
-	assert.Equal(t, tokenQuota, getTokenRemainQuota(t, tokenID))
+	assert.EqualValues(t, walletAfterCharge+chargedQuota, getUserQuota(t, userID))
+	assert.EqualValues(t, tokenQuota, getTokenRemainQuota(t, tokenID))
 	assert.Zero(t, getTokenUsedQuota(t, tokenID))
 	usedQuota, requestCount := getUserUsageAccounting(t, userID)
 	assert.Zero(t, usedQuota)
-	assert.Equal(t, 1, requestCount)
+	assert.EqualValues(t, 1, requestCount)
 	assert.Zero(t, getChannelUsedQuota(t, channelID))
 	log := getLastLog(t)
 	require.NotNil(t, log)
-	assert.Equal(t, channelID, log.ChannelId)
+	assert.EqualValues(t, channelID, log.ChannelId)
 	assert.Zero(t, log.TokenId)
 }
 

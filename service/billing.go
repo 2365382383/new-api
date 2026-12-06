@@ -117,8 +117,7 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 	return nil
 }
 
-// SettleTaskBilling commits a known task result together with the task's final
-// state. Billing sessions persist a recovery intent before the atomic commit.
+// SettleTaskBilling settles a submitted task using its funding source.
 func SettleTaskBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, task *model.Task, actualQuota int, fromStatus model.TaskStatus) error {
 	if relayInfo == nil || task == nil {
 		return fmt.Errorf("task billing settlement requires relay info and task")
@@ -138,6 +137,9 @@ func InsertTaskForBilling(ctx context.Context, relayInfo *relaycommon.RelayInfo,
 		return fmt.Errorf("task is required")
 	}
 	if relayInfo != nil && relayInfo.Billing != nil {
+		if session, ok := relayInfo.Billing.(*BillingSession); ok && !session.UsesDurableAccounting() {
+			return task.InsertWithContext(ctx, omitColumns...)
+		}
 		if _, ok := relayInfo.Billing.(interface {
 			SettleTask(int, *model.Task, model.TaskStatus) error
 		}); ok {

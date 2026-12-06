@@ -199,7 +199,7 @@ func (m *MixedFunding) PreConsume(amount int) error {
 			return err
 		}
 		if userQuota < int64(m.walletAmount) {
-			insufficientErr := fmt.Errorf("user quota is not enough, user quota: %s, need quota: %s", logger.FormatQuota64(userQuota), logger.FormatQuota(m.walletAmount))
+			insufficientErr := fmt.Errorf("%w: remaining %s, required %s", ErrInsufficientWalletQuota, logger.FormatQuota64(userQuota), logger.FormatQuota(m.walletAmount))
 			if rollbackErr := m.refundSubscription(); rollbackErr != nil {
 				return errors.Join(insufficientErr, fmt.Errorf("rollback subscription pre-consume: %w", rollbackErr))
 			}

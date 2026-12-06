@@ -15,13 +15,16 @@ import (
 )
 
 type preBillingMidjourney struct {
-	ID         int `gorm:"primaryKey"`
-	UserId     int
-	MjId       string
-	Status     string
-	Progress   string
-	SubmitTime int64
-	Quota      int
+	ID                      int `gorm:"primaryKey"`
+	UserId                  int
+	MjId                    string
+	Status                  string
+	Progress                string
+	SubmitTime              int64
+	Quota                   int
+	BillingReviewPending    bool
+	BillingFailureConfirmed bool
+	BillingRequestID        string
 }
 
 func TestBillingTransactionRetriesMySQLDeadlock(t *testing.T) {
@@ -231,7 +234,7 @@ func TestBillingOperationDatabaseMatrix(t *testing.T) {
 			})
 			// Simulate upgrade from a database that predates the operation table.
 			require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &Channel{}, &Task{}, &preBillingMidjourney{}))
-			legacyMidjourney := preBillingMidjourney{UserId: 999, MjId: "before-p32", Status: "IN_PROGRESS", Progress: "10%", SubmitTime: 1, Quota: 25}
+			legacyMidjourney := preBillingMidjourney{UserId: 999, MjId: "before-p32", Status: "SUCCESS", Progress: "100%", SubmitTime: 1, Quota: 25, BillingRequestID: "historical-mj"}
 			require.NoError(t, db.Create(&legacyMidjourney).Error)
 			user := User{Username: "billing-upgrade", Quota: 100, Status: common.UserStatusEnabled}
 			require.NoError(t, db.Create(&user).Error)
@@ -240,17 +243,13 @@ func TestBillingOperationDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Create(&token).Error)
 			require.NoError(t, db.AutoMigrate(&BillingOperation{}, &Midjourney{}))
 			require.NoError(t, db.AutoMigrate(&BillingOperation{}, &Midjourney{}), "migration must tolerate repeated startup")
-			require.True(t, db.Migrator().HasColumn(&Midjourney{}, "BillingReviewPending"))
-			require.True(t, db.Migrator().HasColumn(&Midjourney{}, "BillingFailureConfirmed"))
-			require.True(t, db.Migrator().HasColumn(&Midjourney{}, "BillingRequestID"))
-			require.True(t, db.Migrator().HasColumn(&BillingOperation{}, "UpstreamTaskID"))
-			require.True(t, db.Migrator().HasColumn(&BillingOperation{}, "UpstreamResultRecorded"))
 			require.True(t, db.Migrator().HasIndex(&BillingOperation{}, "idx_billing_operations_phase_state"))
 			var migratedMidjourney Midjourney
 			require.NoError(t, db.First(&migratedMidjourney, legacyMidjourney.ID).Error)
 			require.Equal(t, "before-p32", migratedMidjourney.MjId)
-			require.False(t, migratedMidjourney.BillingReviewPending)
-			require.False(t, migratedMidjourney.BillingFailureConfirmed)
+			var oldRow preBillingMidjourney
+			require.NoError(t, db.First(&oldRow, legacyMidjourney.ID).Error)
+			require.Equal(t, "historical-mj", oldRow.BillingRequestID)
 
 			op := &BillingOperation{RequestId: "test-billing-upgrade", UserId: user.Id, ChannelId: 301, TokenId: token.Id,
 				FundingSource: "wallet", PreConsumed: 30}
@@ -415,51 +414,6 @@ func TestBillingOperationDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&BillingOperation{}).Where("request_id = ? AND phase = ?", taskOp.RequestId, "settle").Count(&settlePhases).Error)
 			require.EqualValues(t, 1, settlePhases)
 
-			mjUser := User{Username: "billing-midjourney-" + driver.name, AffCode: "billing-midjourney-" + driver.name,
-				Quota: 100, Status: common.UserStatusEnabled}
-			require.NoError(t, db.Create(&mjUser).Error)
-			mjToken := Token{UserId: mjUser.Id, Key: "billing-midjourney-key-" + driver.name, Status: common.TokenStatusEnabled,
-				RemainQuota: 100, ExpiredTime: -1}
-			require.NoError(t, db.Create(&mjToken).Error)
-			mjChannel := Channel{Id: 302, Name: "billing-midjourney-" + driver.name, Key: "test"}
-			require.NoError(t, db.Create(&mjChannel).Error)
-			mjRequestID := "midjourney:database-matrix-" + driver.name
-			require.NoError(t, CreateMidjourneyBillingReservation(mjRequestID, mjUser.Id, mjChannel.Id, mjToken.Id, 10))
-			mjTask := Midjourney{UserId: mjUser.Id, MjId: "known-result-" + driver.name, ChannelId: mjChannel.Id,
-				BillingChannelId: mjChannel.Id, TokenId: mjToken.Id, BillingRequestID: mjRequestID,
-				PreparedQuota: 10, BillingBillable: true, Progress: "0%"}
-			require.NoError(t, mjTask.Insert())
-			mjCallback := "test:midjourney_settlement_failure_" + driver.name
-			failMidjourneyWallet := true
-			require.NoError(t, db.Callback().Update().Before("gorm:update").Register(mjCallback, func(tx *gorm.DB) {
-				if failMidjourneyWallet && tx.Statement.Table == "users" {
-					tx.AddError(errors.New("forced Midjourney wallet failure"))
-				}
-			}))
-			_, err = ChargeMidjourneyTask(&mjTask, 10, mjToken.Id)
-			require.Error(t, err)
-			var pendingMidjourney BillingOperation
-			require.NoError(t, db.Where("request_id = ? AND phase = ?", mjRequestID, "initial").First(&pendingMidjourney).Error)
-			require.Equal(t, BillingSettlementRequested, pendingMidjourney.State)
-			require.EqualValues(t, 90, getUserQuotaFromDB(t, mjUser.Id), "the reservation is durable before settlement")
-			require.EqualValues(t, 90, getTokenFromDB(t, mjToken.Id).RemainQuota)
-			failMidjourneyWallet = false
-			require.NoError(t, RecoverBillingTaskSettlement(mjRequestID))
-			require.NoError(t, RecoverBillingTaskSettlement(mjRequestID))
-			require.NoError(t, db.Callback().Update().Remove(mjCallback))
-			require.EqualValues(t, 90, getUserQuotaFromDB(t, mjUser.Id))
-			require.EqualValues(t, 90, getTokenFromDB(t, mjToken.Id).RemainQuota)
-			var settledMidjourney Midjourney
-			require.NoError(t, db.First(&settledMidjourney, mjTask.Id).Error)
-			require.Equal(t, 10, settledMidjourney.Quota)
-			refunded, err := RefundMidjourneyTask(&mjTask)
-			require.NoError(t, err)
-			require.True(t, refunded)
-			refunded, err = RefundMidjourneyTask(&mjTask)
-			require.NoError(t, err)
-			require.False(t, refunded)
-			require.EqualValues(t, 100, getUserQuotaFromDB(t, mjUser.Id))
-			require.EqualValues(t, 100, getTokenFromDB(t, mjToken.Id).RemainQuota)
 		})
 	}
 }

@@ -88,29 +88,12 @@ func RecoverBillingOnce(ctx context.Context) {
 	} else if len(reviewTasks) > 0 {
 		common.SysError(fmt.Sprintf("%d task billing outcomes remain unknown and require manual review (first task %s); no automatic refund or additional charge", len(reviewTasks), reviewTasks[0].TaskID))
 	}
-	midjourneyTasks, err := model.ListConfirmedFailedMidjourneyTasksWithPendingRefund(100)
-	if err != nil {
-		common.SysError("Midjourney billing recovery query failed: " + err.Error())
-		return
-	}
-	for i := range midjourneyTasks {
-		if ctx.Err() != nil {
-			return
-		}
-		RefundMidjourneyQuota(ctx, &midjourneyTasks[i], midjourneyTasks[i].FailReason)
-	}
-	midjourneyReviewTasks, err := model.ListMidjourneyBillingReviewTasks(100)
-	if err != nil {
-		common.SysError("Midjourney billing review query failed: " + err.Error())
-	} else if len(midjourneyReviewTasks) > 0 {
-		common.SysError(fmt.Sprintf("%d Midjourney task outcomes require billing review (first task %s); no automatic refund", len(midjourneyReviewTasks), midjourneyReviewTasks[0].MjId))
-	}
 	// Audit only: failure cannot be inferred from elapsed time alone.
 	stale, err := model.ListStaleReservedBillingOperations(common.GetTimestamp()-3600, 100)
 	if err != nil {
 		common.SysError("billing pending operation audit failed: " + err.Error())
 	} else if len(stale) > 0 {
-		common.SysError(fmt.Sprintf("%d billing reservations older than one hour need outcome review (first request %s, upstream task %s, code %d); no automatic refund", len(stale), stale[0].RequestId, stale[0].UpstreamTaskID, stale[0].UpstreamCode))
+		common.SysError(fmt.Sprintf("%d billing reservations older than one hour need outcome review (first request %s); no automatic refund", len(stale), stale[0].RequestId))
 	}
 }
 

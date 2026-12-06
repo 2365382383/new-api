@@ -57,6 +57,13 @@ func (s *BillingSession) SettleTask(actualQuota int, task *model.Task, fromStatu
 	if task == nil {
 		return errors.New("task is required for task billing settlement")
 	}
+	if !s.durable {
+		if err := s.Settle(actualQuota); err != nil {
+			return err
+		}
+		task.PrivateData.BillingAllocations = model.NewTaskBillingAllocationsFromRelay(s.relayInfo.BillingAllocations)
+		return task.UpdateQuotaAndPrivateData()
+	}
 	return s.settle(actualQuota, &model.BillingTaskCommit{Task: task, FromStatus: fromStatus})
 }
 
@@ -111,8 +118,7 @@ func (s *BillingSession) settleCachedLocked(actualQuota int) error {
 	return tokenErr
 }
 
-// settleDurableLocked is only used by asynchronous task settlement, where the
-// task state and final financial result must commit together.
+// settleDurableLocked handles subscription sessions and their task state.
 func (s *BillingSession) settleDurableLocked(actualQuota int, taskCommit *model.BillingTaskCommit) error {
 	delta := actualQuota - s.preConsumedQuota
 	walletDelta, subDelta := s.fundingDeltas(delta)
@@ -356,8 +362,8 @@ func (s *BillingSession) reserveDurableLocked(delta int, requireAvailableQuota b
 	return nil
 }
 
-// preConsume uses the upstream cache path for ordinary requests and the
-// durable transaction path only for asynchronous tasks.
+// preConsume uses the upstream cache/batch path for wallet and mixed requests.
+// Subscription quota remains in DB, as in RC.51; mixed funding is local.
 func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIError {
 	effectiveQuota := quota
 	if s.shouldTrust(c) {
@@ -367,7 +373,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	} else if effectiveQuota > 0 {
 		logger.LogInfo(c, common.LogText("user %d needs pre-consume %s (funding=%s)", s.relayInfo.UserId, logger.FormatQuota(effectiveQuota), s.funding.Source()))
 	}
-	if s.relayInfo.ForcePreConsume || s.funding.Source() != BillingSourceWallet {
+	if s.funding.Source() == BillingSourceSubscription {
 		s.durable = true
 		return s.preConsumeDurable(c, effectiveQuota)
 	}
@@ -450,6 +456,8 @@ func (s *BillingSession) preConsumeDurable(c *gin.Context, effectiveQuota int) *
 		}
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 	}
+	// DB reservations can miss wallet deductions still waiting in the cache
+	// batch; DB commits before the shared cache is synchronized.
 	if op.WalletAmount != 0 {
 		if cacheErr := model.AdjustRedisBillingUserQuota(s.relayInfo.UserId, -op.WalletAmount); cacheErr != nil {
 			common.SysLog(common.LogText("failed to sync durable wallet reservation cache: %s", cacheErr.Error()))

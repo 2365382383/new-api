@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -92,6 +93,10 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 		Group:     info.UsingGroup,
 		Other:     other,
 	})
+	if session, ok := info.Billing.(*BillingSession); ok && !session.UsesDurableAccounting() {
+		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, info.PriceData.Quota)
+		model.UpdateChannelUsedQuota(info.ChannelId, info.PriceData.Quota)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -282,20 +287,82 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	if quota == 0 {
 		return true
 	}
-
-	billingAllocationsBefore := cloneTaskBillingAllocations(task.PrivateData.BillingAllocations)
-
-	changed, err := model.FinalizeTaskBilling(task, 0, true)
-	if err != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("退款账务事务失败 task %s: %s", task.TaskID, err.Error()))
+	allocations := cloneTaskBillingAllocations(task.PrivateData.BillingAllocations)
+	claimed, err := task.ClaimBillingAdjustment()
+	if err != nil || !claimed {
+		return err == nil
+	}
+	if err := settleCachedTaskQuota(ctx, task, 0); err != nil {
+		logger.LogWarn(ctx, fmt.Sprintf("task refund failed %s: %s", task.TaskID, err))
 		return false
 	}
-	if !changed {
-		return true
-	}
-
-	logTaskBillingRefund(task, quota, billingAllocationsBefore, reason)
+	logTaskBillingRefund(task, quota, allocations, reason)
 	return true
+}
+
+// Task settlement uses the upstream split flow and preserves mixed allocations.
+func settleCachedTaskQuota(ctx context.Context, task *model.Task, actual int) error {
+	delta := actual - task.Quota
+	if delta == 0 {
+		task.BillingReviewPending = false
+		return task.UpdateQuotaAndPrivateData()
+	}
+	if task.PrivateData.BillingSource == BillingSourceMixed {
+		funding := &MixedFunding{wallet: &WalletFunding{userId: task.UserId}, subscription: &SubscriptionFunding{userId: task.UserId}}
+		for _, allocation := range task.PrivateData.BillingAllocations {
+			switch allocation.Source {
+			case BillingSourceWallet:
+				funding.walletAmount = allocation.Quota
+				funding.wallet.consumed = allocation.Quota
+			case BillingSourceSubscription:
+				funding.subscriptionAmount = allocation.Quota
+				funding.subscription.subscriptionId = allocation.SubscriptionId
+				funding.subscription.preConsumed = int64(allocation.Quota)
+				funding.subscription.PlanId = allocation.SubscriptionPlanId
+				funding.subscription.PlanTitle = allocation.SubscriptionPlanTitle
+				funding.subscription.AmountTotal = allocation.SubscriptionAmountTotal
+				funding.subscription.AmountUsedAfter = allocation.SubscriptionAmountUsedAfterConsume
+			}
+		}
+		if funding.subscription.subscriptionId <= 0 || funding.subscriptionAmount+funding.walletAmount != task.Quota {
+			return errors.New("invalid cached task billing allocations")
+		}
+		if err := funding.Settle(delta); err != nil {
+			return err
+		}
+		task.PrivateData.BillingAllocations = model.NewTaskBillingAllocationsFromRelay(funding.Allocations())
+	} else if task.PrivateData.BillingSource == BillingSourceSubscription && task.PrivateData.SubscriptionId > 0 {
+		if err := model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta)); err != nil {
+			return err
+		}
+	} else if delta > 0 {
+		if err := model.DecreaseUserQuota(task.UserId, int64(delta), false); err != nil {
+			return err
+		}
+	} else if err := model.IncreaseUserQuota(task.UserId, int64(-delta), false); err != nil {
+		return err
+	}
+	if task.PrivateData.TokenId > 0 {
+		token, err := model.GetTokenById(task.PrivateData.TokenId)
+		if err == nil {
+			if delta > 0 {
+				err = model.DecreaseTokenQuota(token.Id, token.Key, delta)
+			} else {
+				err = model.IncreaseTokenQuota(token.Id, token.Key, -delta)
+			}
+		}
+		if err != nil {
+			logger.LogWarn(ctx, fmt.Sprintf("task token adjustment failed %s: %s", task.TaskID, err))
+		}
+	}
+	task.Quota = actual
+	task.BillingReviewPending = false
+	if err := task.UpdateQuotaAndPrivateData(); err != nil {
+		return err
+	}
+	model.UpdateUserUsedQuota(task.UserId, delta)
+	model.UpdateChannelUsedQuota(task.ChannelId, delta)
+	return nil
 }
 
 func logTaskBillingRefund(task *model.Task, quota int, allocations []model.BillingAllocation, reason string) {
@@ -379,12 +446,16 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		reason.Error(),
 	))
 
-	changed, err := model.FinalizeTaskBilling(task, actualQuota, false)
+	changed, err := task.ClaimBillingAdjustment()
 	if err != nil {
-		logger.LogError(ctx, fmt.Sprintf("任务差额结算事务失败 task %s: %s", task.TaskID, err.Error()))
+		logger.LogError(ctx, fmt.Sprintf("task billing claim failed %s: %s", task.TaskID, err.Error()))
 		return
 	}
 	if !changed {
+		return
+	}
+	if err := settleCachedTaskQuota(ctx, task, actualQuota); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("task billing settlement failed %s: %s", task.TaskID, err.Error()))
 		return
 	}
 

@@ -36,30 +36,27 @@ var ErrBillingTaskStateChanged = errors.New("task status changed before billing 
 // current allocation, while reserve/settle rows preserve each applied phase.
 // Its unique key is server request ID plus phase, never a client-supplied key.
 type BillingOperation struct {
-	Id                     int64  `gorm:"primaryKey;autoIncrement"`
-	RequestId              string `gorm:"type:varchar(128);not null;uniqueIndex:idx_billing_operation_request_phase"`
-	Phase                  string `gorm:"type:varchar(40);not null;uniqueIndex:idx_billing_operation_request_phase;index:idx_billing_operations_phase_state,priority:1"`
-	State                  string `gorm:"type:varchar(24);not null;index;index:idx_billing_operations_phase_state,priority:2"`
-	UserId                 int    `gorm:"index"`
-	ChannelId              int
-	TokenId                int
-	SubscriptionId         int
-	FundingSource          string `gorm:"type:varchar(24)"`
-	WalletAmount           int64
-	SubscriptionAmount     int64
-	TokenAmount            int64
-	ExtraReserved          int64
-	PreConsumed            int64
-	Actual                 int64
-	PendingTaskStatus      TaskStatus `gorm:"type:varchar(20)"`
-	UsageCounted           bool
-	TaskId                 int64  `gorm:"index"`
-	UpstreamTaskID         string `gorm:"type:varchar(191)"`
-	UpstreamCode           int
-	UpstreamResultRecorded bool
-	LeaseUntil             int64
-	CreatedAt              int64
-	UpdatedAt              int64
+	Id                 int64  `gorm:"primaryKey;autoIncrement"`
+	RequestId          string `gorm:"type:varchar(128);not null;uniqueIndex:idx_billing_operation_request_phase"`
+	Phase              string `gorm:"type:varchar(40);not null;uniqueIndex:idx_billing_operation_request_phase;index:idx_billing_operations_phase_state,priority:1"`
+	State              string `gorm:"type:varchar(24);not null;index;index:idx_billing_operations_phase_state,priority:2"`
+	UserId             int    `gorm:"index"`
+	ChannelId          int
+	TokenId            int
+	SubscriptionId     int
+	FundingSource      string `gorm:"type:varchar(24)"`
+	WalletAmount       int64
+	SubscriptionAmount int64
+	TokenAmount        int64
+	ExtraReserved      int64
+	PreConsumed        int64
+	Actual             int64
+	PendingTaskStatus  TaskStatus `gorm:"type:varchar(20)"`
+	UsageCounted       bool
+	TaskId             int64 `gorm:"index"`
+	LeaseUntil         int64
+	CreatedAt          int64
+	UpdatedAt          int64
 }
 
 func billingOperationKeyValid(requestId, phase string) bool {
@@ -158,7 +155,7 @@ func requestBillingSettlement(requestId string, walletDelta, subscriptionDelta, 
 		if err != nil {
 			return err
 		}
-		if root.TaskId > 0 || root.FundingSource == "midjourney_wallet" {
+		if root.TaskId > 0 {
 			return errors.New("task billing settlement must use its task intent")
 		}
 		var existing BillingOperation
@@ -591,14 +588,14 @@ func MarkBillingRecoveryReviewRequired(requestId string) error {
 }
 
 // RecoverBillingSettlement replays either an ordinary settlement request or
-// the existing task/Midjourney intent. Ordinary relay recovery never derives a
+// a task intent. Ordinary relay recovery never derives a
 // charge from an old reservation; it requires the persisted request row.
 func RecoverBillingSettlement(requestId string) error {
 	var root BillingOperation
 	if err := DB.Where("request_id = ? AND phase = ?", requestId, "initial").First(&root).Error; err != nil {
 		return err
 	}
-	if root.TaskId > 0 || root.FundingSource == "midjourney_wallet" {
+	if root.TaskId > 0 {
 		return RecoverBillingTaskSettlement(requestId)
 	}
 	if root.State == BillingSettled {
@@ -624,9 +621,6 @@ func RecoverBillingTaskSettlement(requestId string) error {
 	var root BillingOperation
 	if err := DB.Where("request_id = ? AND phase = ?", requestId, "initial").First(&root).Error; err != nil {
 		return err
-	}
-	if root.FundingSource == "midjourney_wallet" {
-		return RecoverMidjourneyTaskSettlement(requestId)
 	}
 	if root.State == BillingSettled {
 		return nil
@@ -682,11 +676,6 @@ func RequestBillingRefund(requestId string) error {
 		case BillingRefunded, BillingRefundRequested:
 			return nil
 		case BillingReserved:
-			return tx.Model(op).Updates(map[string]any{"state": BillingRefundRequested, "updated_at": common.GetTimestamp()}).Error
-		case BillingSettlementRequested:
-			if op.FundingSource != "midjourney_wallet" || op.TaskId <= 0 {
-				return fmt.Errorf("cannot refund operation in state %s", op.State)
-			}
 			return tx.Model(op).Updates(map[string]any{"state": BillingRefundRequested, "updated_at": common.GetTimestamp()}).Error
 		default:
 			return fmt.Errorf("cannot refund operation in state %s", op.State)

@@ -642,8 +642,7 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	return nil
 }
 
-// finalizeTerminalTask makes the terminal-state CAS and all billing effects
-// one commit. A failed database transaction leaves the task pollable.
+// finalizeTerminalTask uses the terminal-state CAS before settling the task.
 func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo, fromStatus model.TaskStatus) (bool, error) {
 	if task == nil || taskResult == nil {
 		return false, fmt.Errorf("terminal task result is missing")
@@ -686,9 +685,14 @@ func finalizeTerminalTask(ctx context.Context, adaptor TaskPollingAdaptor, task 
 		}
 	}
 	allocationsBefore := cloneTaskBillingAllocations(task.PrivateData.BillingAllocations)
-	changed, err := model.FinalizeTaskBillingWithStatus(task, actualQuota, refund, fromStatus)
+	// Keep the recovery worker from refunding while the CAS winner settles.
+	task.BillingReviewPending = true
+	changed, err := task.UpdateWithStatus(fromStatus)
 	if err != nil || !changed {
 		return changed, err
+	}
+	if err := settleCachedTaskQuota(ctx, task, actualQuota); err != nil {
+		return true, err
 	}
 	perfmetrics.RecordTaskResult(task, taskResult)
 	if refund {
