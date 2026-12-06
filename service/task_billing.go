@@ -527,14 +527,17 @@ func calculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalToke
 		return 0, nil, nil, false
 	}
 
-	groupRatio := ratio_setting.GetGroupRatio(group)
-	userGroupRatio, hasUserGroupRatio := ratio_setting.GetGroupGroupRatio(group, group)
-
-	var finalGroupRatio float64
-	if hasUserGroupRatio {
-		finalGroupRatio = userGroupRatio
-	} else {
-		finalGroupRatio = groupRatio
+	finalGroupRatio, configured := ratio_setting.GetGroupRatioSetting().GroupRatio.Get(group)
+	if !configured {
+		if bc := task.PrivateData.BillingContext; task.Group != "" && bc != nil && bc.OriginModelName != "" {
+			// Group renames leave the submitted task and its billing snapshot intact.
+			finalGroupRatio = bc.GroupRatio
+		} else {
+			finalGroupRatio = ratio_setting.GetGroupRatio(group)
+		}
+	}
+	if override, ok := ratio_setting.GetGroupGroupRatio(group, group); ok {
+		finalGroupRatio = override
 	}
 
 	// 计算 OtherRatios 乘积（视频折扣、时长等）

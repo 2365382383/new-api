@@ -425,6 +425,10 @@ func DeleteSensitiveWordRule(id int64, actor int) error {
 		return errors.New("规则 ID 无效")
 	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		var rule SensitiveWordRule
+		if err := lockForUpdate(tx).Select("id").First(&rule, id).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("rule_id = ?", id).Delete(&SensitiveWordRuleWord{}).Error; err != nil {
 			return err
 		}

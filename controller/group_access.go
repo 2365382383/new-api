@@ -84,6 +84,7 @@ func RenameGroup(c *gin.Context) {
 		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
+	input.ActorID = c.GetInt("id")
 	if err := model.RenameGroup(input); err != nil {
 		if errors.Is(err, model.ErrGroupRenameExists) || errors.Is(err, model.ErrGroupRenameInvalid) {
 			common.ApiErrorStatus(c, http.StatusConflict, err)

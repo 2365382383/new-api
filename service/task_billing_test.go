@@ -2198,6 +2198,38 @@ func TestSettle_TieredSnapshotWriteBackUsesSettledFactsAndMatchedTier(t *testing
 	assert.NotContains(t, other, "seconds")
 }
 
+func TestCalculateTaskQuotaByTokensUsesSnapshotAfterGroupRename(t *testing.T) {
+	previousModels := ratio_setting.ModelRatio2JSONString()
+	previousGroups := ratio_setting.GroupRatio2JSONString()
+	previousOverrides := ratio_setting.GroupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousModels))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(previousOverrides))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"test-model":1}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"before":2}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"before":{"before":3}}`))
+	task := &model.Task{Group: "before", PrivateData: model.TaskPrivateData{
+		BillingContext: &model.TaskBillingContext{OriginModelName: "test-model", GroupRatio: 3},
+	}}
+	quota, _, _, ok := calculateTaskQuotaByTokens(context.Background(), task, 80)
+	require.True(t, ok)
+	require.Equal(t, 240, quota)
+
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"after":2}`))
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{"after":{"after":3}}`))
+	quota, _, _, ok = calculateTaskQuotaByTokens(context.Background(), task, 80)
+	require.True(t, ok)
+	require.Equal(t, 240, quota)
+	require.Equal(t, "before", task.Group)
+
+	task.PrivateData.BillingContext.GroupRatio = 0
+	quota, _, _, ok = calculateTaskQuotaByTokens(context.Background(), task, 80)
+	require.True(t, ok)
+	require.Zero(t, quota)
+}
+
 func TestSettle_TokenRecalcFallsBackToCompletionTokens(t *testing.T) {
 	previousRatios := ratio_setting.ModelRatio2JSONString()
 	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"test-model":1}`))

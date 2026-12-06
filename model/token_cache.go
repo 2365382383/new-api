@@ -56,16 +56,6 @@ const tokenCacheFenceSeconds = 10
 // writes to the database: it raises the fence and drops the cached hash so no
 // reader can act on (or re-publish) the pre-mutation state.
 func invalidateTokenCacheForMutation(key string) error {
-	if err := fenceTokenMetadataCache(key); err != nil {
-		return err
-	}
-	if !common.RedisEnabled || key == "" {
-		return nil
-	}
-	return invalidateRedisBillingTokenQuota(key)
-}
-
-func fenceTokenMetadataCache(key string) error {
 	if !common.RedisEnabled || key == "" {
 		return nil
 	}

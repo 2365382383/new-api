@@ -1,12 +1,16 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -20,6 +24,7 @@ var (
 type GroupRenameRequest struct {
 	OldName string `json:"old_name"`
 	NewName string `json:"new_name"`
+	ActorID int    `json:"-"`
 }
 
 type groupRenameOption struct {
@@ -61,7 +66,7 @@ func RenameGroup(request GroupRenameRequest) error {
 			continue
 		}
 		tokenIDs = append(tokenIDs, token.Id)
-		if err := fenceTokenMetadataCache(token.Key); err != nil {
+		if err := invalidateTokenCacheForMutation(token.Key); err != nil {
 			return fmt.Errorf("invalidate token cache: %w", err)
 		}
 	}
@@ -79,20 +84,38 @@ func RenameGroup(request GroupRenameRequest) error {
 	if err := findGroupRenameIDs(&UserSubscription{}, subscriptionColumns, oldName, &subscriptionIDs); err != nil {
 		return err
 	}
-	if err := DB.Model(&Channel{}).Where(commonGroupCol+" LIKE ? ESCAPE '!'", likeContains(oldName)).
-		Pluck("id", &channelIDs).Error; err != nil {
+	var channelCandidates []Channel
+	if err := DB.Select("id", "group").Where(commonGroupCol+" LIKE ? ESCAPE '!'", likeContains(oldName)).
+		Find(&channelCandidates).Error; err != nil {
+		return err
+	}
+	for _, channel := range channelCandidates {
+		if _, containsOldGroup := renameCommaSeparatedGroup(channel.Group, oldName, newName); containsOldGroup {
+			channelIDs = append(channelIDs, channel.Id)
+		}
+	}
+	var sensitiveRuleIDs, imageBatchIDs []int64
+	if err := DB.Model(&SensitiveWordRuleGroup{}).Where("group_name = ?", oldName).
+		Where(groupRenameMatch("group_name"), oldName).
+		Order("rule_id").Pluck("rule_id", &sensitiveRuleIDs).Error; err != nil {
+		return err
+	}
+	if err := DB.Model(&PlaygroundImageBatch{}).Where(groupRenameMatch("request_group"), oldName).
+		Pluck("id", &imageBatchIDs).Error; err != nil {
 		return err
 	}
 
 	var changedOptions []groupRenameOption
 	var affectedTokenKeys []string
+	var sensitiveRulesChanged bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		optionKeys := []string{
 			"GroupRatio", "UserUsableGroups", GroupPublicOptionKey, "TopupGroupRatio",
 			"GroupGroupRatio", "group_ratio_setting.group_type_map",
 			"group_ratio_setting.group_special_usable_group", "AutoGroups",
 			"ModelRequestRateLimitGroup", RegistrationGroupPolicyOptionKey,
-			groupAccessBackupOptionKey,
+			groupAccessBackupOptionKey, "group_ratio_setting.group_ratio", "group_ratio_setting.group_group_ratio",
+			operation_setting.AmountDiscountEligibleGroupsOptionKey, request_plugin_setting.InstancesOption,
 		}
 		var options []Option
 		optionValues := make([]any, len(optionKeys))
@@ -106,7 +129,11 @@ func RenameGroup(request GroupRenameRequest) error {
 		for _, option := range options {
 			byKey[option.Key] = option
 		}
-		groupRatio, err := decodeFloatMap(byKey, "GroupRatio", true)
+		groupRatioKey := groupRatioOptionKey
+		if _, exists := byKey[groupRatioKey]; !exists {
+			groupRatioKey = "group_ratio_setting.group_ratio"
+		}
+		groupRatio, err := decodeFloatMap(byKey, groupRatioKey, true)
 		if err != nil {
 			return err
 		}
@@ -123,8 +150,13 @@ func RenameGroup(request GroupRenameRequest) error {
 		}
 
 		renameMapKey(groupRatio, oldName, newName)
-		if err := setRenamedOption(&byKey, "GroupRatio", groupRatio, &changedOptions); err != nil {
+		if err := setRenamedOption(&byKey, groupRatioKey, groupRatio, &changedOptions); err != nil {
 			return err
+		}
+		if groupRatioKey == groupRatioOptionKey {
+			if err := renameFloatMapOption(&byKey, "group_ratio_setting.group_ratio", oldName, newName, &changedOptions); err != nil {
+				return err
+			}
 		}
 		if err := renameStringMapOption(&byKey, "UserUsableGroups", oldName, newName, &changedOptions); err != nil {
 			return err
@@ -135,8 +167,10 @@ func RenameGroup(request GroupRenameRequest) error {
 		if err := renameFloatMapOption(&byKey, "TopupGroupRatio", oldName, newName, &changedOptions); err != nil {
 			return err
 		}
-		if err := renameNestedFloatMapOption(&byKey, "GroupGroupRatio", oldName, newName, &changedOptions); err != nil {
-			return err
+		for _, key := range []string{"GroupGroupRatio", "group_ratio_setting.group_group_ratio"} {
+			if err := renameNestedFloatMapOption(&byKey, key, oldName, newName, &changedOptions); err != nil {
+				return err
+			}
 		}
 		if err := renameStringMapOption(&byKey, "group_ratio_setting.group_type_map", oldName, newName, &changedOptions); err != nil {
 			return err
@@ -145,6 +179,12 @@ func RenameGroup(request GroupRenameRequest) error {
 			return err
 		}
 		if err := renameAutoGroupsOption(&byKey, oldName, newName, &changedOptions); err != nil {
+			return err
+		}
+		if err := renameDiscountGroupsOption(&byKey, oldName, newName, &changedOptions); err != nil {
+			return err
+		}
+		if err := renameRequestPluginGroupsOption(&byKey, oldName, newName, &changedOptions); err != nil {
 			return err
 		}
 		if err := renameRateLimitOption(&byKey, oldName, newName, &changedOptions); err != nil {
@@ -179,6 +219,17 @@ func RenameGroup(request GroupRenameRequest) error {
 		}
 		if err := updateGroupRenameReferences(tx, &UserSubscription{}, subscriptionIDs, subscriptionColumns, oldName, newName); err != nil {
 			return err
+		}
+		if len(sensitiveRuleIDs) > 0 {
+			sensitiveRulesChanged, err = renameSensitiveRuleGroups(tx, sensitiveRuleIDs, oldName, newName, request.ActorID)
+			if err != nil {
+				return err
+			}
+		}
+		if len(imageBatchIDs) > 0 {
+			if err := renamePlaygroundImageGroups(tx, imageBatchIDs, oldName, newName); err != nil {
+				return err
+			}
 		}
 
 		var channels []Channel
@@ -247,9 +298,12 @@ func RenameGroup(request GroupRenameRequest) error {
 	// The database write has committed. Record cache errors while still
 	// refreshing the other views and publishing the change to other nodes.
 	var refreshErr error
+	if sensitiveRulesChanged {
+		invalidateSensitiveWordRuntime()
+	}
 	refreshErr = errors.Join(refreshErr, updateOptionMapBatch(entries))
 	for _, key := range affectedTokenKeys {
-		refreshErr = errors.Join(refreshErr, fenceTokenMetadataCache(key))
+		refreshErr = errors.Join(refreshErr, invalidateTokenCacheForMutation(key))
 	}
 	for _, userID := range userIDs {
 		refreshErr = errors.Join(refreshErr, invalidateUserCache(userID))
@@ -287,6 +341,85 @@ func updateGroupRenameReferences(tx *gorm.DB, model any, ids []int, columns []st
 	for _, column := range columns {
 		if err := tx.Model(model).Where("id IN ?", ids).
 			Where(groupRenameMatch(column), oldName).Update(column, newName).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renameSensitiveRuleGroups(tx *gorm.DB, ruleIDs []int64, oldName, newName string, actor int) (bool, error) {
+	var lockedIDs []int64
+	if err := lockForUpdate(tx.Model(&SensitiveWordRule{})).Where("id IN ?", ruleIDs).
+		Order("id").Pluck("id", &lockedIDs).Error; err != nil {
+		return false, err
+	}
+	changed := false
+	for _, id := range lockedIDs {
+		var groups []string
+		if err := lockForUpdate(tx.Model(&SensitiveWordRuleGroup{})).Where("rule_id = ? AND group_name IN ?", id, []string{oldName, newName}).
+			Pluck("group_name", &groups).Error; err != nil {
+			return false, err
+		}
+		if !slices.Contains(groups, oldName) {
+			continue
+		}
+		binding := tx.Where("rule_id = ? AND group_name = ?", id, oldName).
+			Where(groupRenameMatch("group_name"), oldName)
+		if slices.Contains(groups, newName) {
+			if err := binding.Delete(&SensitiveWordRuleGroup{}).Error; err != nil {
+				return false, err
+			}
+		} else if err := binding.Model(&SensitiveWordRuleGroup{}).Update("group_name", newName).Error; err != nil {
+			return false, err
+		}
+		if err := tx.Model(&SensitiveWordRule{}).Where("id = ?", id).
+			Update("version", gorm.Expr("version + ?", 1)).Error; err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if changed {
+		return true, bumpSensitiveWordPolicyVersion(tx, actor)
+	}
+	return false, nil
+}
+
+func renamePlaygroundImageGroups(tx *gorm.DB, batchIDs []int64, oldName, newName string) error {
+	var batches []PlaygroundImageBatch
+	if err := lockForUpdate(tx).Select("id", "mode", "request_group", "request_payload").Where("id IN ?", batchIDs).
+		Where(groupRenameMatch("request_group"), oldName).Order("id").Find(&batches).Error; err != nil {
+		return err
+	}
+	for _, batch := range batches {
+		// The worker routes on the stored body. The batch column is also used
+		// for task display and retries, so update both in the same transaction.
+		var payload map[string]json.RawMessage
+		if err := common.UnmarshalJsonStr(batch.RequestPayload, &payload); err != nil || payload == nil {
+			return fmt.Errorf("invalid playground image payload for batch %d", batch.ID)
+		}
+		if batch.Mode == PlaygroundImageModeEdit {
+			var fields map[string][]string
+			if err := common.Unmarshal(payload["fields"], &fields); err != nil || fields == nil {
+				return fmt.Errorf("invalid playground image edit fields for batch %d", batch.ID)
+			}
+			fields["group"], _ = renameGroupInList(fields["group"], oldName, newName)
+			encoded, err := common.Marshal(fields)
+			if err != nil {
+				return err
+			}
+			payload["fields"] = encoded
+		} else {
+			encoded, err := common.Marshal(newName)
+			if err != nil {
+				return err
+			}
+			payload["group"] = encoded
+		}
+		encoded, err := common.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&batch).Updates(map[string]any{"request_group": newName, "request_payload": string(encoded)}).Error; err != nil {
 			return err
 		}
 	}
@@ -486,6 +619,12 @@ func renameFloatMapOption(options *map[string]Option, key, oldName, newName stri
 	if err != nil || values == nil {
 		return err
 	}
+	if _, exists := values[oldName]; !exists {
+		return nil
+	}
+	if _, exists := values[newName]; exists {
+		return fmt.Errorf("%w: option %s already contains %q", ErrGroupRenameExists, key, newName)
+	}
 	renameMapKey(values, oldName, newName)
 	return setRenamedOption(options, key, values, changed)
 }
@@ -527,25 +666,30 @@ func renameSpecialGroupOption(options *map[string]Option, oldName, newName strin
 	if err := common.UnmarshalJsonStr(raw, &values); err != nil || values == nil {
 		return fmt.Errorf("invalid option %s", key)
 	}
-	for userGroup, rules := range values {
-		for rule, description := range rules {
-			for _, prefix := range []string{"+:", "-:"} {
-				if rule == prefix+oldName {
-					if _, collision := rules[prefix+newName]; collision {
-						return fmt.Errorf("%w: option %s contains both %q and %q", ErrGroupRenameExists, key, rule, prefix+newName)
-					}
-					delete(rules, rule)
-					rules[prefix+newName] = description
-				}
+	for _, rules := range values {
+		for rule := range rules {
+			prefix, group := "", rule
+			if strings.HasPrefix(rule, "+:") || strings.HasPrefix(rule, "-:") {
+				prefix, group = rule[:2], rule[2:]
 			}
-		}
-		if userGroup == oldName {
-			if _, collision := values[newName]; collision {
-				return fmt.Errorf("%w: option %s contains both user groups %q and %q", ErrGroupRenameExists, key, oldName, newName)
+			if group != oldName {
+				continue
 			}
-			values[newName] = rules
-			delete(values, oldName)
+			if prefix == "" && (strings.HasPrefix(newName, "+:") || strings.HasPrefix(newName, "-:")) {
+				prefix = "+:"
+			}
+			newRule := prefix + newName
+			if _, collision := rules[newRule]; collision {
+				return fmt.Errorf("%w: option %s contains both %q and %q", ErrGroupRenameExists, key, rule, newRule)
+			}
+			renameMapKey(rules, rule, newRule)
 		}
+	}
+	if _, exists := values[oldName]; exists {
+		if _, collision := values[newName]; collision {
+			return fmt.Errorf("%w: option %s contains both user groups %q and %q", ErrGroupRenameExists, key, oldName, newName)
+		}
+		renameMapKey(values, oldName, newName)
 	}
 	return setRenamedOption(options, key, values, changed)
 }
@@ -565,6 +709,70 @@ func renameAutoGroupsOption(options *map[string]Option, oldName, newName string,
 	}
 	groups, _ = renameGroupInList(groups, oldName, newName)
 	return setRenamedOption(options, key, groups, changed)
+}
+
+func renameDiscountGroupsOption(options *map[string]Option, oldName, newName string, changed *[]groupRenameOption) error {
+	key := operation_setting.AmountDiscountEligibleGroupsOptionKey
+	raw, exists := decodeOption(options, key)
+	if !exists {
+		return nil
+	}
+	var groups []string
+	if err := common.UnmarshalJsonStr(raw, &groups); err != nil {
+		return fmt.Errorf("invalid option %s: %w", key, err)
+	}
+	for i := range groups {
+		groups[i] = strings.TrimSpace(groups[i])
+	}
+	if _, renamed := renameGroupInList(groups, oldName, newName); !renamed {
+		return nil
+	}
+	_, groups, err := operation_setting.NormalizeAmountDiscountPolicy(nil, groups)
+	if err != nil {
+		return err
+	}
+	return setRenamedOption(options, key, groups, changed)
+}
+
+func renameRequestPluginGroupsOption(options *map[string]Option, oldName, newName string, changed *[]groupRenameOption) error {
+	key := request_plugin_setting.InstancesOption
+	raw, exists := decodeOption(options, key)
+	if !exists {
+		return nil
+	}
+	var instances []map[string]json.RawMessage
+	if err := common.UnmarshalJsonStr(raw, &instances); err != nil {
+		return fmt.Errorf("invalid option %s: %w", key, err)
+	}
+	updated := false
+	for _, instance := range instances {
+		encodedGroups, exists := instance["groups"]
+		if !exists {
+			continue
+		}
+		var groups []string
+		if err := common.Unmarshal(encodedGroups, &groups); err != nil {
+			return fmt.Errorf("invalid option %s groups: %w", key, err)
+		}
+		if !slices.Contains(groups, oldName) {
+			continue
+		}
+		if slices.Contains(groups, newName) {
+			groups = slices.DeleteFunc(groups, func(group string) bool { return group == oldName })
+		} else {
+			groups, _ = renameGroupInList(groups, oldName, newName)
+		}
+		encoded, err := common.Marshal(groups)
+		if err != nil {
+			return err
+		}
+		instance["groups"] = encoded
+		updated = true
+	}
+	if !updated {
+		return nil
+	}
+	return setRenamedOption(options, key, instances, changed)
 }
 
 func renameRateLimitOption(options *map[string]Option, oldName, newName string, changed *[]groupRenameOption) error {

@@ -7,6 +7,10 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -33,12 +37,34 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	previousRedis, previousMemory := common.RedisEnabled, common.MemoryCacheEnabled
 	previousOptions := common.OptionMap
 	previousDescriptions, previousPublic := setting.GroupAccessSnapshotJSON()
+	setting.ModelRequestRateLimitMutex.Lock()
+	previousRateLimits := setting.ModelRequestRateLimitGroup
+	setting.ModelRequestRateLimitMutex.Unlock()
+	previousRuntime := []optionMapEntry{
+		{key: "GroupRatio", value: ratio_setting.GroupRatio2JSONString()},
+		{key: "GroupGroupRatio", value: ratio_setting.GroupGroupRatio2JSONString()},
+		{key: "TopupGroupRatio", value: common.TopupGroupRatio2JSONString()},
+		{key: "AutoGroups", value: setting.AutoGroups2JsonString()},
+	}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		switch key {
+		case "group_ratio_setting.group_type_map", "group_ratio_setting.group_special_usable_group",
+			operation_setting.AmountDiscountEligibleGroupsOptionKey, operation_setting.AmountDiscountOptionKey,
+			request_plugin_setting.InstancesOption:
+			previousRuntime = append(previousRuntime, optionMapEntry{key: key, value: value})
+		}
+		return nil
+	}))
 	common.RedisEnabled = false
 	common.MemoryCacheEnabled = false
 	common.OptionMap = map[string]string{}
 	t.Cleanup(func() {
 		common.RedisEnabled = previousRedis
 		common.MemoryCacheEnabled = previousMemory
+		require.NoError(t, updateOptionMapBatch(previousRuntime))
+		setting.ModelRequestRateLimitMutex.Lock()
+		setting.ModelRequestRateLimitGroup = previousRateLimits
+		setting.ModelRequestRateLimitMutex.Unlock()
 		common.OptionMap = previousOptions
 		require.NoError(t, setting.UpdateGroupAccessSnapshot(previousDescriptions, previousPublic))
 	})
@@ -46,18 +72,24 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.AutoMigrate(
 		&Option{}, &User{}, &Token{}, &Ability{}, &Channel{},
 		&SubscriptionPlan{}, &UserSubscription{}, &SystemTask{},
+		&SensitiveWordRule{}, &SensitiveWordRuleWord{}, &SensitiveWordRuleGroup{}, &SensitiveWordPolicy{},
+		&PlaygroundImageBatch{},
 	))
 	require.NoError(t, db.Create(&[]Option{
 		{Key: "GroupRatio", Value: `{"old":1,"friend":2}`},
+		{Key: "group_ratio_setting.group_ratio", Value: `{"old":1,"friend":2}`},
 		{Key: "UserUsableGroups", Value: `{"old":"Old","friend":"Friend"}`},
 		{Key: GroupPublicOptionKey, Value: `{"old":true,"friend":false}`},
 		{Key: "TopupGroupRatio", Value: `{"old":1.1}`},
 		{Key: "GroupGroupRatio", Value: `{"old":{"old":0.8},"friend":{"old":0.9}}`},
 		{Key: "group_ratio_setting.group_type_map", Value: `{"old":"vendor"}`},
-		{Key: "group_ratio_setting.group_special_usable_group", Value: `{"friend":{"+:old":"access"}}`},
+		{Key: "group_ratio_setting.group_group_ratio", Value: `{"old":{"old":0.8},"friend":{"old":0.9}}`},
+		{Key: "group_ratio_setting.group_special_usable_group", Value: `{"friend":{"+:old":"access"},"other":{"old":"direct","-:friend":"hidden"}}`},
 		{Key: "AutoGroups", Value: `["old","friend"]`},
 		{Key: "ModelRequestRateLimitGroup", Value: `{"old":[10,5]}`},
 		{Key: RegistrationGroupPolicyOptionKey, Value: `{"enabled":true,"default_group":"old","source_overrides":{"password":"old"}}`},
+		{Key: operation_setting.AmountDiscountEligibleGroupsOptionKey, Value: `[" old ","friend","renamed"]`},
+		{Key: request_plugin_setting.InstancesOption, Value: `[{"id":"scoped","groups":["old","renamed","friend"],"config":{"group":"old"}},{"id":"global","global":true}]`},
 	}).Error)
 	require.NoError(t, db.Create(&User{Id: 1, Username: "user", Group: "old"}).Error)
 	require.NoError(t, db.Create(&SubscriptionPlan{Id: 1, Title: "plan", UpgradeGroup: "old", ApplicableGroup: "old"}).Error)
@@ -77,8 +109,18 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	}))
 	require.NoError(t, db.Create(&Ability{Group: "old", Model: "model", ChannelId: 1, Enabled: true}).Error)
 	require.NoError(t, db.Create(&Channel{Id: 1, Key: "key", Group: "old,friend", Models: "model", Status: common.ChannelStatusEnabled}).Error)
+	require.NoError(t, db.Create(&Channel{Id: 2, Key: "other", Group: "cold,OLDER", Models: "other", Status: common.ChannelStatusEnabled}).Error)
+	policy := defaultSensitiveWordPolicy()
+	require.NoError(t, db.Create(&policy).Error)
+	require.NoError(t, db.Create(&SensitiveWordRule{ID: 1, Scope: SensitiveWordScopeGroup, Version: 5}).Error)
+	require.NoError(t, db.Create(&[]SensitiveWordRuleGroup{{RuleID: 1, GroupName: "old"}, {RuleID: 1, GroupName: "friend"}, {RuleID: 1, GroupName: "renamed"}}).Error)
+	require.NoError(t, db.Create(&[]PlaygroundImageBatch{
+		{ID: 1, BatchID: "generate", UserID: 1, ClientBatchID: "gen-1", Mode: PlaygroundImageModeGenerate, RequestGroup: "old", RequestPayload: `{"group":"old","prompt":"old","n":1}`},
+		{ID: 2, BatchID: "edit", UserID: 1, ClientBatchID: "edit-1", Mode: PlaygroundImageModeEdit, RequestGroup: "old", RequestPayload: `{"fields":{"group":["old"],"prompt":["old"]}}`},
+		{ID: 3, BatchID: "other", UserID: 1, ClientBatchID: "other-1", Mode: PlaygroundImageModeGenerate, RequestGroup: "OLD", RequestPayload: `{"group":"OLD"}`},
+	}).Error)
 
-	require.NoError(t, RenameGroup(GroupRenameRequest{OldName: "old", NewName: "renamed"}))
+	require.NoError(t, RenameGroup(GroupRenameRequest{OldName: "old", NewName: "renamed", ActorID: 41}))
 
 	var token Token
 	require.NoError(t, db.First(&token, 1).Error)
@@ -93,6 +135,9 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	var channel Channel
 	require.NoError(t, db.First(&channel, 1).Error)
 	require.Equal(t, "renamed,friend", channel.Group)
+	var unrelatedChannel Channel
+	require.NoError(t, db.First(&unrelatedChannel, 2).Error)
+	require.Equal(t, "cold,OLDER", unrelatedChannel.Group)
 	var plan SubscriptionPlan
 	require.NoError(t, db.First(&plan, 1).Error)
 	require.Equal(t, "renamed", plan.UpgradeGroup)
@@ -102,6 +147,22 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	require.Equal(t, "renamed", subscription.UpgradeGroup)
 	require.Equal(t, "renamed", subscription.PrevUserGroup)
 	require.Equal(t, "renamed", subscription.ApplicableGroup)
+	var sensitiveGroups []string
+	require.NoError(t, db.Model(&SensitiveWordRuleGroup{}).Where("rule_id = ?", 1).Pluck("group_name", &sensitiveGroups).Error)
+	require.ElementsMatch(t, []string{"renamed", "friend"}, sensitiveGroups)
+	var savedPolicy SensitiveWordPolicy
+	require.NoError(t, db.First(&savedPolicy, policy.ID).Error)
+	require.Equal(t, policy.Version+1, savedPolicy.Version)
+	require.Equal(t, 41, savedPolicy.UpdatedBy)
+
+	var batches []PlaygroundImageBatch
+	require.NoError(t, db.Order("id").Find(&batches).Error)
+	require.Len(t, batches, 3)
+	require.Equal(t, "renamed", batches[0].RequestGroup)
+	require.JSONEq(t, `{"group":"renamed","prompt":"old","n":1}`, batches[0].RequestPayload)
+	require.Equal(t, "renamed", batches[1].RequestGroup)
+	require.JSONEq(t, `{"fields":{"group":["renamed"],"prompt":["old"]}}`, batches[1].RequestPayload)
+	require.Equal(t, "OLD", batches[2].RequestGroup)
 
 	err := RenameGroup(GroupRenameRequest{OldName: "renamed", NewName: "friend"})
 	require.ErrorIs(t, err, ErrGroupRenameExists)
@@ -130,5 +191,14 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	require.JSONEq(t, `{"renamed":1,"friend-new":2}`, values["GroupRatio"])
 	require.JSONEq(t, `{"renamed":"Old","friend-new":"Friend"}`, values["UserUsableGroups"])
 	require.JSONEq(t, `{"renamed":true,"friend-new":false}`, values[GroupPublicOptionKey])
-	require.JSONEq(t, `{"friend-new":{"+:renamed":"access"}}`, values["group_ratio_setting.group_special_usable_group"])
+	require.JSONEq(t, `{"friend-new":{"+:renamed":"access"},"other":{"renamed":"direct","-:friend-new":"hidden"}}`, values["group_ratio_setting.group_special_usable_group"])
+	require.JSONEq(t, values["GroupRatio"], values["group_ratio_setting.group_ratio"])
+	require.JSONEq(t, values["GroupGroupRatio"], values["group_ratio_setting.group_group_ratio"])
+	require.JSONEq(t, `["friend-new","renamed"]`, values[operation_setting.AmountDiscountEligibleGroupsOptionKey])
+	require.ElementsMatch(t, []string{"friend-new", "renamed"}, operation_setting.GetAmountDiscountPolicy().EligibleGroups)
+	require.JSONEq(t, `[{"id":"scoped","groups":["renamed","friend-new"],"config":{"group":"old"}},{"id":"global","global":true}]`, values[request_plugin_setting.InstancesOption])
+	require.Equal(t, []string{"renamed", "friend-new"}, request_plugin_setting.GetInstances()[0].Groups)
+	var renamedRule SensitiveWordRule
+	require.NoError(t, db.First(&renamedRule, 1).Error)
+	require.EqualValues(t, 7, renamedRule.Version)
 }
