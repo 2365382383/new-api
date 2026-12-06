@@ -124,7 +124,6 @@ func TestPricingCatalogDatabaseMatrix(t *testing.T) {
 				Data    []model.Pricing                  `json:"data"`
 				Types   []service.PricingGroupTypeOption `json:"group_types"`
 				Groups  []service.PricingGroupOption     `json:"groups"`
-				Version string                           `json:"group_catalog_version"`
 				Ratios  map[string]float64               `json:"group_ratio"`
 			}
 			member := model.User{Username: "catalog-member", Group: "member"}
@@ -151,24 +150,22 @@ func TestPricingCatalogDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, []string{"public"}, public.Data[0].EnableGroup)
 			assert.Equal(t, []constant.EndpointType{constant.EndpointTypeOpenAI}, public.Data[0].SupportedEndpointTypes)
 			assert.NotContains(t, public.Data[0].GroupEndpointTypes, "private")
-			assert.Equal(t, public.Version, read(0).Version)
+			assert.Equal(t, public.Groups, read(0).Groups)
 			personal := read(member.Id)
 			require.Len(t, personal.Groups, 2)
 			assert.Equal(t, "beta", personal.Types[0].ID)
 			assert.Equal(t, 0.75, personal.Groups[1].Ratio)
-			assert.NotEqual(t, public.Version, personal.Version)
 			assert.ElementsMatch(t, []string{"alpha", "beta"}, personal.Data[0].GroupTypeIDs)
 			ordinary := model.User{Username: "catalog-ordinary", Group: "regular", AffCode: "catalog-ordinary"}
 			require.NoError(t, db.Create(&ordinary).Error)
-			assert.Equal(t, public.Version, read(ordinary.Id).Version)
+			assert.Equal(t, public.Groups, read(ordinary.Id).Groups)
 			admin := model.User{Username: "catalog-admin", Group: "member", Role: common.RoleAdminUser, AffCode: "catalog-admin"}
 			require.NoError(t, db.Create(&admin).Error)
-			assert.Equal(t, personal.Version, read(admin.Id).Version, "admin status must not expose other pricing groups")
+			assert.Equal(t, personal.Groups, read(admin.Id).Groups, "admin status must not expose other pricing groups")
 			require.NoError(t, model.UpdateGroupTypeOptions(`{"alpha":{"name":"Renamed category","icon":"UnknownIcon","order":0}}`, `{"public":"alpha"}`))
 			renamed := read(0)
 			assert.Equal(t, "alpha", renamed.Types[0].ID)
 			assert.Equal(t, "Renamed category", renamed.Types[0].Name)
-			assert.NotEqual(t, public.Version, renamed.Version)
 			require.NoError(t, model.UpdateGroupTypeOptions(`{}`, `{}`))
 			unclassified := read(0)
 			assert.Empty(t, unclassified.Types)

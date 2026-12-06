@@ -2,8 +2,6 @@ package service
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"math"
 	"slices"
 	"strings"
@@ -56,9 +54,8 @@ type PricingGroupOption struct {
 }
 
 type PricingGroupCatalog struct {
-	Version string                   `json:"group_catalog_version"`
-	Types   []PricingGroupTypeOption `json:"group_types"`
-	Groups  []PricingGroupOption     `json:"groups"`
+	Types  []PricingGroupTypeOption `json:"group_types"`
+	Groups []PricingGroupOption     `json:"groups"`
 }
 
 func GetUserGroupOptions(userGroup string) UserGroupOptions {
@@ -182,8 +179,7 @@ func BuildPricingGroupCatalog(pricing []model.Pricing, options UserGroupOptions)
 		typeModels[typeID] = make(map[string]struct{})
 	}
 	modelTypeIDs := make(map[string][]string, len(pricing))
-	versionModels := slices.Clone(pricing)
-	for index, item := range pricing {
+	for _, item := range pricing {
 		names := item.EnableGroup
 		if slices.Contains(names, "all") {
 			names = make([]string, 0, len(groups))
@@ -192,13 +188,11 @@ func BuildPricingGroupCatalog(pricing []model.Pricing, options UserGroupOptions)
 			}
 		}
 		modelTypes := make(map[string]struct{})
-		visibleNames := make([]string, 0, len(names))
 		for _, name := range names {
 			group, visible := groupByName[name]
 			if !visible {
 				continue
 			}
-			visibleNames = append(visibleNames, name)
 			groupModels[name][item.ModelName] = struct{}{}
 			if group.TypeID != nil {
 				modelTypes[*group.TypeID] = struct{}{}
@@ -211,10 +205,6 @@ func BuildPricingGroupCatalog(pricing []model.Pricing, options UserGroupOptions)
 		}
 		slices.Sort(ids)
 		modelTypeIDs[item.ModelName] = ids
-		slices.Sort(visibleNames)
-		versionModels[index].EnableGroup = slices.Compact(visibleNames)
-		versionModels[index].GroupTypeIDs = ids
-		versionModels[index].PricingVersion = ""
 	}
 	for index := range groups {
 		groups[index].ModelCount = len(groupModels[groups[index].Name])
@@ -243,19 +233,7 @@ func BuildPricingGroupCatalog(pricing []model.Pricing, options UserGroupOptions)
 		}
 		return cmp.Compare(a.ID, b.ID)
 	})
-	slices.SortFunc(versionModels, func(a, b model.Pricing) int {
-		return cmp.Compare(a.ModelName, b.ModelName)
-	})
-	versionBytes, err := common.Marshal(struct {
-		Types  []PricingGroupTypeOption `json:"types"`
-		Groups []PricingGroupOption     `json:"groups"`
-		Models []model.Pricing          `json:"models"`
-	}{types, groups, versionModels})
-	if err != nil {
-		return PricingGroupCatalog{}, nil, err
-	}
-	digest := sha256.Sum256(versionBytes)
-	return PricingGroupCatalog{Version: hex.EncodeToString(digest[:]), Types: types, Groups: groups}, modelTypeIDs, nil
+	return PricingGroupCatalog{Types: types, Groups: groups}, modelTypeIDs, nil
 }
 
 func GetUserUsableGroups(userGroup string) map[string]string {

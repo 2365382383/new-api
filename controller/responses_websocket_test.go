@@ -21,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -311,29 +312,21 @@ func (fixture *responsesWSBillingTest) closeAndWait(t *testing.T) {
 			t.Error("upstream connection was not closed")
 		}
 	}
-	// Health classification is synchronous at the request boundary; only the
-	// Redis write is asynchronous, see waitPerfCounters.
 }
 
-// waitPerfCounters waits for the asynchronous health samples of the fixture
-// model to reach wantRequests and returns the request and success counters.
-func waitPerfCounters(t *testing.T, wantRequests int64) (requests, successes int64) {
+func (fixture *responsesWSBillingTest) assertPerfCounters(t *testing.T, wantRequests, wantSuccesses int64) {
 	t.Helper()
-	require.Eventually(t, func() bool {
-		requests, successes = 0, 0
-		keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
-		if err != nil {
-			return false
-		}
-		for _, key := range keys {
-			n, _ := common.RDB.HGet(context.Background(), key, "req").Int64()
-			requests += n
-			n, _ = common.RDB.HGet(context.Background(), key, "ok").Int64()
-			successes += n
-		}
-		return requests >= wantRequests
-	}, 3*time.Second, 10*time.Millisecond)
-	return requests, successes
+	result, err := perfmetrics.QuerySummaryAll(2, []string{fixture.user.Group})
+	require.NoError(t, err)
+	if wantRequests == 0 {
+		assert.Empty(t, result.Models, "ignored requests must not affect model health")
+		return
+	}
+	require.Len(t, result.Models, 1)
+	sample := result.Models[0]
+	assert.Equal(t, "ws-billing", sample.ModelName)
+	assert.Equal(t, wantRequests, sample.RequestCount)
+	assert.InDelta(t, float64(wantSuccesses)/float64(wantRequests)*100, sample.SuccessRate, 0.005)
 }
 
 func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*websocket.Conn, *http.Request), httpEvents ...string) *responsesWSBillingTest {
@@ -358,15 +351,19 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	})
 	expressions, err := common.Marshal(map[string]string{"ws-billing": expression})
 	require.NoError(t, err)
+	// The in-memory metric buckets outlive the fixture's database.
+	user.Group = fmt.Sprintf("ws-group-%d", user.Id)
+	groupRatios, err := common.Marshal(map[string]float64{user.Group: 1})
+	require.NoError(t, err)
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
 		"billing_setting.billing_mode":    `{"ws-billing":"tiered_expr"}`,
 		"billing_setting.billing_expr":    string(expressions),
-		"group_ratio_setting.group_ratio": `{"default":1}`,
+		"group_ratio_setting.group_ratio": string(groupRatios),
 		"perf_metrics_setting.enabled":    "true",
 	}))
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.PerfMetric{}))
 	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
-	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"quota": 100000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
+	require.NoError(t, model.DB.Model(user).Updates(map[string]any{"group": user.Group, "quota": 100000, "setting": `{"billing_preference":"wallet_only"}`}).Error)
 	require.NoError(t, model.DB.Model(token).Update("remain_quota", 3000).Error)
 
 	fixture := &responsesWSBillingTest{user: user, token: token, done: make(chan struct{}), upstreamDone: make(chan struct{}), httpDone: make(chan struct{}, 1)}
@@ -398,7 +395,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 		handle(ws, r)
 	}))
 	t.Cleanup(upstream.Close)
-	channel := &model.Channel{Name: "responses-ws-upstream", Key: "upstream-first\nupstream-second", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Group: "default", Models: "ws-billing", BaseURL: &upstream.URL,
+	channel := &model.Channel{Name: "responses-ws-upstream", Key: "upstream-first\nupstream-second", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Group: user.Group, Models: "ws-billing", BaseURL: &upstream.URL,
 		ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyMode: constant.MultiKeyModePolling}}
 	modelMapping := `{"ws-billing":"gpt-4o"}`
 	channel.ModelMapping = &modelMapping
@@ -406,7 +403,7 @@ func newResponsesWSBillingTest(t *testing.T, expression string, handle func(*web
 	channel.SetOtherSettings(dto.ChannelOtherSettings{AllowServiceTier: true})
 	require.NoError(t, model.DB.Create(channel).Error)
 	fixture.channel = channel
-	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Model: "ws-billing", Group: "default", Enabled: true}).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: channel.Id, Model: "ws-billing", Group: user.Group, Enabled: true}).Error)
 	t.Cleanup(func() {
 		require.NoError(t, model.LOG_DB.Where("token_id = ?", token.Id).Delete(&model.Log{}).Error)
 		require.NoError(t, model.DB.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error)
@@ -496,14 +493,10 @@ func TestResponsesInterruptedStreamHealth(t *testing.T) {
 			fixture.closeAndWait(t)
 			assertResponsesWSAccounting(t, fixture, []int{1000})
 			if scenario == "sse client cancel" {
-				keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
-				require.NoError(t, err)
-				assert.Empty(t, keys, "client cancellation must not affect model health")
+				fixture.assertPerfCounters(t, 0, 0)
 				return
 			}
-			requests, successes := waitPerfCounters(t, 1)
-			assert.Equal(t, int64(1), requests)
-			assert.Zero(t, successes)
+			fixture.assertPerfCounters(t, 1, 0)
 		})
 	}
 }
@@ -796,9 +789,7 @@ func TestResponsesWebSocketDisconnectSettlesDeliveredOutputOnce(t *testing.T) {
 	// The local count for "hello" is one; the temporary estimate policy maps
 	// that exact fallback to the request-stable value for this request (47).
 	assertResponsesWSAccounting(t, fixture, []int{47})
-	keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
-	require.NoError(t, err)
-	assert.Empty(t, keys, "client cancellation must not affect model health")
+	fixture.assertPerfCounters(t, 0, 0)
 }
 
 func TestResponsesWebSocketCancelErrorDoesNotFinishActiveRequest(t *testing.T) {
@@ -1040,9 +1031,7 @@ func TestResponsesStreamOutcomesPreserveAccounting(t *testing.T) {
 				if tc.ignored {
 					expectedRequests--
 				}
-				requests, successes := waitPerfCounters(t, expectedRequests)
-				assert.Equal(t, expectedRequests, requests)
-				assert.Equal(t, int64(1), successes)
+				fixture.assertPerfCounters(t, expectedRequests, 1)
 			})
 		}
 	}
@@ -1098,17 +1087,13 @@ func TestResponsesHTTPHealthCountsFinalResult(t *testing.T) {
 				assert.Equal(t, http.StatusOK, response.StatusCode)
 			}
 			if tc.ignored {
-				keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
-				require.NoError(t, err)
-				assert.Empty(t, keys)
+				fixture.assertPerfCounters(t, 0, 0)
 				return
 			}
-			requests, successes := waitPerfCounters(t, 1)
-			assert.Equal(t, int64(1), requests)
 			if tc.success {
-				assert.Equal(t, int64(1), successes)
+				fixture.assertPerfCounters(t, 1, 1)
 			} else {
-				assert.Zero(t, successes)
+				fixture.assertPerfCounters(t, 1, 0)
 			}
 		})
 	}
@@ -1470,14 +1455,10 @@ func TestResponsesWebSocketPreRoutingRejectionsFollowHealthClassification(t *tes
 			fixture.closeAndWait(t)
 			assertResponsesWSAccounting(t, fixture, nil)
 			if !tc.sampled {
-				keys, err := common.RDB.Keys(context.Background(), "perf:ws-billing:*").Result()
-				require.NoError(t, err)
-				assert.Empty(t, keys, "a business rejection must not affect model health")
+				fixture.assertPerfCounters(t, 0, 0)
 				return
 			}
-			requests, successes := waitPerfCounters(t, 1)
-			assert.Equal(t, int64(1), requests)
-			assert.Zero(t, successes)
+			fixture.assertPerfCounters(t, 1, 0)
 		})
 	}
 }

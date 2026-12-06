@@ -296,10 +296,6 @@ func withBillingTransactionForRequestNamed(ctx context.Context, requestID, opera
 	return withBillingTransactionNamed(ctx, operation, fn)
 }
 
-func withBillingTransactionForRequestAndChannel(ctx context.Context, requestID string, fn func(*gorm.DB) error) error {
-	return withBillingTransactionForRequestAndChannelNamed(ctx, requestID, billingTransactionCaller(2), fn)
-}
-
 func withBillingTransactionForRequestAndChannelNamed(ctx context.Context, requestID, operation string, fn func(*gorm.DB) error) error {
 	if ctx == nil {
 		ctx = context.Background()

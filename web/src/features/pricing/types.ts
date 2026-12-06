@@ -167,7 +167,6 @@ export type PricingData = {
   usable_group: PricingUsableGroups
   supported_endpoint: Record<string, { path?: string; method?: string }>
   auto_groups: string[]
-  group_catalog_version?: string
   group_types?: PricingGroupType[]
   groups?: PricingGroup[]
 }

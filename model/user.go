@@ -1674,19 +1674,6 @@ func updateUserUsedQuotaAndRequestCountTx(tx *gorm.DB, id int, usedQuota, reques
 	return walletDeltaUpdateResult(tx, id, result)
 }
 
-func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int64, usedQuota int64, requestCount int64) {
-	if quota == 0 && usedQuota == 0 && requestCount == 0 {
-		return
-	}
-
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		return updateUserQuotaAndUsageTx(tx, id, quota, usedQuota, requestCount)
-	})
-	if err != nil {
-		common.SysLog(common.LogText("failed to batch update user quota, used quota and request count: %s", err.Error()))
-	}
-}
-
 func updateUserQuotaAndUsageTx(tx *gorm.DB, id int, quota, usedQuota, requestCount int64) error {
 	if quota != 0 {
 		if err := updateUserQuotaWithDeltaTx(tx, id, quota, nil); err != nil {

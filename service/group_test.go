@@ -159,7 +159,6 @@ func TestBuildPricingGroupCatalogUsesDynamicTypesAndDeduplicatesModels(t *testin
 	catalog, modelTypeIDs, err := BuildPricingGroupCatalog(pricing, options)
 	require.NoError(t, err)
 
-	require.NotEmpty(t, catalog.Version)
 	require.Equal(t, []string{"beta", "alpha"}, []string{catalog.Types[0].ID, catalog.Types[1].ID})
 	assert.Equal(t, 1, catalog.Types[0].GroupCount)
 	assert.Equal(t, 2, catalog.Types[0].ModelCount)
@@ -182,11 +181,10 @@ func TestBuildPricingGroupCatalogUsesDynamicTypesAndDeduplicatesModels(t *testin
 
 	again, _, err := BuildPricingGroupCatalog([]model.Pricing{pricing[2], pricing[1], pricing[0]}, options)
 	require.NoError(t, err)
-	assert.Equal(t, catalog.Version, again.Version, "input ordering must not change the directory version")
+	assert.Equal(t, catalog, again, "input ordering must not change the directory")
 	options.Groups["unclassified"] = UserGroupOption{Ratio: 0.0, Desc: "Free access"}
 	updated, _, err := BuildPricingGroupCatalog(pricing, options)
 	require.NoError(t, err)
-	assert.NotEqual(t, catalog.Version, updated.Version)
 	assert.Equal(t, float64(0), updated.Groups[2].Ratio)
 	options.Groups["unclassified"] = UserGroupOption{Ratio: "unknown"}
 	_, _, err = BuildPricingGroupCatalog(pricing, options)

@@ -114,7 +114,6 @@ export function usePricingData(enabled = true) {
     groups,
     hasGroupCatalog,
     catalogReady: Boolean(data),
-    groupCatalogVersion: data?.group_catalog_version,
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
     isLoading,
