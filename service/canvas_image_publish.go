@@ -81,33 +81,6 @@ type canvasPublishErrors struct {
 	tooLarge      error
 }
 
-// PublishCanvasAssetImage makes an owner-checked canvas asset temporarily
-// public through the fixed Tools image-upload endpoint. The credential is
-// read only on the server and never becomes part of a browser request.
-func PublishCanvasAssetImage(ctx context.Context, userID int, assetID string) (string, error) {
-	asset, err := canvasAssetForPublishing(userID, assetID)
-	if err != nil {
-		return "", err
-	}
-	if asset.Kind != "image" {
-		return "", model.ErrCanvasInvalid
-	}
-	return publishCanvasImageAsset(ctx, asset)
-}
-
-// PublishCanvasAssetVideo makes an owner-checked canvas video available through
-// the public media host, using the server-only New API key.
-func PublishCanvasAssetVideo(ctx context.Context, userID int, assetID string) (string, error) {
-	asset, err := canvasAssetForPublishing(userID, assetID)
-	if err != nil {
-		return "", err
-	}
-	if asset.Kind != "video" {
-		return "", model.ErrCanvasInvalid
-	}
-	return publishCanvasVideoAsset(ctx, asset)
-}
-
 // PublishCanvasAsset publishes an owner-checked image or video asset according
 // to its stored media kind.
 func PublishCanvasAsset(ctx context.Context, userID int, assetID string) (string, error) {

@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -90,22 +91,23 @@ func TestCanvasRelayDecodesGroupAndPreservesAuthorization(t *testing.T) {
 
 func TestCanvasRelayParsesMultipartAndRestoresBody(t *testing.T) {
 	previousGroups := setting.UserUsableGroups2JSONString()
+	previousTypes, previousAssignments := ratio_setting.GroupTypeOptions2JSONString()
 	t.Cleanup(func() { require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups)) })
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupTypeOptionsByJSONString(previousTypes, previousAssignments))
+	})
 	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"image":"description"}`))
+	require.NoError(t, ratio_setting.UpdateGroupTypeOptionsByJSONString(`{"image":{"name":"图片"}}`, `{"image":"image"}`))
 
 	oldDB := model.DB
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
 	model.DB = db
 	model.InitColumnNamesForTest()
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Model{}))
+	// Generation should only need the routing tables.
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}))
 	require.NoError(t, db.Create(&model.Channel{Id: 1001, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled}).Error)
 	require.NoError(t, db.Create(&model.Ability{Group: "image", Model: "gpt-image-2", ChannelId: 1001, Enabled: true}).Error)
-	require.NoError(t, db.Create(&model.Model{
-		ModelName: "gpt-image-2",
-		Endpoints: `{"image-generation":{"path":"/v1/images/edits","method":"POST"}}`,
-		Status:    1,
-	}).Error)
 	t.Cleanup(func() {
 		sqlDB, closeErr := db.DB()
 		if closeErr == nil {

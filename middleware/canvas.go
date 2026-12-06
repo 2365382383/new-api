@@ -124,17 +124,10 @@ func CanvasRelay(capability string) gin.HandlerFunc {
 				}
 				modelName = request.Model
 			}
-			allowed := false
-			catalog, err := service.CanvasModelCatalog(userGroup)
+			allowed, err := service.CanvasModelAvailable(userGroup, group, modelName, capability)
 			if err != nil {
 				c.AbortWithStatus(http.StatusServiceUnavailable)
 				return
-			}
-			for _, option := range catalog {
-				if option.Group == group && option.Name == modelName && option.Capability == capability {
-					allowed = true
-					break
-				}
 			}
 			if !allowed {
 				c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"error": gin.H{"code": "canvas_model_unavailable", "message": "Model not found"}})
@@ -149,7 +142,6 @@ func CanvasRelay(capability string) gin.HandlerFunc {
 		c.Set("token_name", "canvas")
 		common.SetContextKey(c, constant.ContextKeyTokenUnlimited, true)
 		c.Set("canvas_group", group)
-		c.Set("canvas_original_path", c.Request.URL.Path)
 		c.Request.URL.Path = strings.TrimPrefix(c.Request.URL.Path, "/api/canvas")
 		c.Request.RequestURI = c.Request.URL.RequestURI()
 		// Auth is already validated; a dashboard bearer must never become an

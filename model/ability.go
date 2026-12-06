@@ -62,6 +62,25 @@ func GetEnabledAbilitiesWithChannelsByGroups(groups []string) ([]AbilityWithChan
 	return abilities, err
 }
 
+func HasEnabledAbilityWithChannel(modelName string, groups []string) (bool, error) {
+	if modelName == "" || len(groups) == 0 {
+		return false, nil
+	}
+	groupColumn := "abilities." + commonGroupCol
+	query := DB.Table("abilities").
+		Joins("join channels on abilities.channel_id = channels.id").
+		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled).
+		Where(groupColumn+" IN ? AND abilities.model = ?", groups, modelName)
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		// Keep the indexed predicates above. Retain the catalog's exact
+		// group and model matching on case-insensitive MySQL collations.
+		query = query.Where("CAST("+groupColumn+" AS BINARY) IN ? AND CAST(abilities.model AS BINARY) = CAST(? AS BINARY)", groups, modelName)
+	}
+	var channelIDs []int
+	err := query.Limit(1).Pluck("abilities.channel_id", &channelIDs).Error
+	return len(channelIDs) != 0, err
+}
+
 func GetGroupEnabledModels(group string) []string {
 	var models []string
 	// Find distinct models

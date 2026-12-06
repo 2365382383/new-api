@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -198,6 +199,9 @@ func TestSensitiveWordPolicyReadFailureIsNotSilentlyDisabled(t *testing.T) {
 
 func TestSensitiveWordRuleModePriorityGroupsAndHotReload(t *testing.T) {
 	setupSensitiveWordTest(t)
+	previousRatios := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios)) })
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1}`))
 	require.NoError(t, MigrateSensitiveWordData())
 	saveSensitiveWordTestPolicy(t, true, SensitiveWordBanThreshold)
 	user := createSensitiveWordTestUser(t, 7_310_000, false)

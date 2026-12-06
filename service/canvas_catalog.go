@@ -73,6 +73,20 @@ func canvasVideoAdapter(ability model.AbilityWithChannel, generation *jsplugin.R
 	return "openai"
 }
 
+// CanvasModelAvailable checks the requested model within an already authorized
+// group, without resolving metadata for the whole catalog.
+func CanvasModelAvailable(userGroup, group, modelName, capability string) (bool, error) {
+	groups := []string{group}
+	if group == "auto" {
+		groups = GetUserAutoGroup(userGroup)
+	}
+	definitions, assignments := ratio_setting.GetGroupTypeOptionsCopy()
+	groups = slices.DeleteFunc(groups, func(name string) bool {
+		return canvasMediaCapabilityForGroup(name, definitions, assignments) != capability
+	})
+	return model.HasEnabledAbilityWithChannel(modelName, groups)
+}
+
 // Canvas capabilities follow the configured media group types. A group mapped
 // to 图片, 视频, or 音频 is assigned that capability for every enabled model;
 // every other group is a text group. Endpoint metadata is not consulted.
@@ -124,9 +138,6 @@ func CanvasModelCatalog(userGroup string) ([]CanvasModelOption, error) {
 				continue
 			}
 			capability := canvasMediaCapabilityForGroup(ability.Group, groupTypeDefinitions, groupTypeAssignments)
-			if capability == "" {
-				capability = "text"
-			}
 			if capability == "image" {
 				imageKey := group + "\x00" + ability.Model
 				channelCapability, err := model.ImageCapabilityForModel(metadataByName[ability.Model], ability.ChannelType)
@@ -139,18 +150,16 @@ func CanvasModelCatalog(userGroup string) ([]CanvasModelOption, error) {
 					imageCapabilities[imageKey] = channelCapability
 				}
 			}
+			if capability == "video" {
+				adapter := canvasVideoAdapter(ability, generation)
+				if current, ok := videoAdapters[ability.Model]; ok && current != adapter {
+					adapter = "unsupported"
+				}
+				videoAdapters[ability.Model] = adapter
+			}
 			key := ability.Model + "\x00" + capability
 			if !seen[key] {
-				option := CanvasModelOption{Name: ability.Model, Group: group, Capability: capability}
-				if capability == "video" {
-					adapter := canvasVideoAdapter(ability, generation)
-					if current, ok := videoAdapters[ability.Model]; ok && current != adapter {
-						adapter = "unsupported"
-					}
-					videoAdapters[ability.Model] = adapter
-					option.VideoAdapter = adapter
-				}
-				options = append(options, option)
+				options = append(options, CanvasModelOption{Name: ability.Model, Group: group, Capability: capability})
 				seen[key] = true
 			}
 		}
@@ -184,9 +193,8 @@ func CanvasModelCatalog(userGroup string) ([]CanvasModelOption, error) {
 }
 
 func canvasMediaCapabilityForGroup(group string, definitions map[string]ratio_setting.GroupTypeInfo, assignments map[string]string) string {
-	typeID := assignments[group]
-	if typeID == "" {
-		return ""
+	if capability := canvasMediaGroupTypes[definitions[assignments[group]].Name]; capability != "" {
+		return capability
 	}
-	return canvasMediaGroupTypes[definitions[typeID].Name]
+	return "text"
 }

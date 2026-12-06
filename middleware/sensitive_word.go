@@ -18,6 +18,27 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const sensitiveWordRequestCheckKey = "sensitive_word_request_check"
+
+type SensitiveWordRequestCheck struct {
+	Enabled bool
+	Result  *model.SensitiveCheckResult
+	request dto.Request
+	meta    *types.TokenCountMeta
+}
+
+// TokenCountMeta returns the metadata already extracted for this DTO.
+// An ingress rewrite requires fresh pricing input.
+func (check SensitiveWordRequestCheck) TokenCountMeta(request dto.Request) (*types.TokenCountMeta, bool) {
+	return check.meta, check.Enabled && check.request == request
+}
+
+func GetSensitiveWordRequestCheck(c *gin.Context) (SensitiveWordRequestCheck, bool) {
+	value, _ := c.Get(sensitiveWordRequestCheckKey)
+	check, ok := value.(SensitiveWordRequestCheck)
+	return check, ok
+}
+
 // CheckSensitiveWordBeforeChannelSelection evaluates supported relay payloads
 // after the effective group is resolved and before Distribute selects a channel.
 // The result is reused by billing to make one matching and audit decision per
@@ -37,6 +58,7 @@ func CheckSensitiveWordBeforeChannelSelection(c *gin.Context, modelName string) 
 		writeSensitiveWordRequestError(c, format, apiErr)
 		return false
 	}
+	helper.RememberValidatedRequest(c, format, request)
 	return true
 }
 
@@ -51,11 +73,15 @@ func CheckSensitiveWordRequestBeforeChannelSelection(c *gin.Context, format type
 			"敏感词审计暂时不可用，请稍后重试", types.ErrorCodeQueryDataError, http.StatusServiceUnavailable,
 		)
 	}
-	if !policy.Enabled || !policy.CheckPrompt || request == nil {
+	check := SensitiveWordRequestCheck{Enabled: policy.Enabled && policy.CheckPrompt}
+	if !check.Enabled || request == nil {
+		c.Set(sensitiveWordRequestCheckKey, check)
 		return nil
 	}
-	meta := request.GetTokenCountMeta()
-	if meta == nil {
+	check.request = request
+	check.meta = request.GetTokenCountMeta()
+	if check.meta == nil {
+		c.Set(sensitiveWordRequestCheckKey, check)
 		return nil
 	}
 
@@ -67,7 +93,7 @@ func CheckSensitiveWordRequestBeforeChannelSelection(c *gin.Context, format type
 		candidateGroups = service.GetRequestAutoGroups(c, userGroup)
 	}
 
-	result, err := model.CheckSensitiveRequestForGroups(model.SensitiveCheckInput{
+	result, err := model.CheckSensitiveRequestWithPolicy(model.SensitiveCheckInput{
 		RequestID: c.GetString(common.RequestIdKey),
 		UserID:    common.GetContextKeyInt(c, constant.ContextKeyUserId),
 		Username:  common.GetContextKeyString(c, constant.ContextKeyUserName),
@@ -77,15 +103,16 @@ func CheckSensitiveWordRequestBeforeChannelSelection(c *gin.Context, format type
 		ModelName: modelName,
 		Endpoint:  c.Request.URL.Path,
 		Protocol:  string(format),
-		Prompt:    meta.CombineText,
-	}, candidateGroups)
+		Prompt:    check.meta.CombineText,
+	}, candidateGroups, policy)
 	if err != nil {
 		logger.LogWarn(c, "sensitive-word audit failed: "+err.Error())
 		return newSensitiveWordRequestError(
 			"敏感词审计暂时不可用，请稍后重试", types.ErrorCodeQueryDataError, http.StatusServiceUnavailable,
 		)
 	}
-	common.SetContextKey(c, constant.ContextKeySensitiveWordCheckResult, result)
+	check.Result = result
+	c.Set(sensitiveWordRequestCheckKey, check)
 	if result == nil || !result.Matched || !result.Blocked {
 		return nil
 	}

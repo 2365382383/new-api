@@ -53,15 +53,23 @@ func CheckSensitiveRequest(input SensitiveCheckInput) (*SensitiveCheckResult, er
 // CheckSensitiveRequestForGroups makes exactly one policy decision before any
 // token estimate, reservation, channel selection, or upstream request.
 func CheckSensitiveRequestForGroups(input SensitiveCheckInput, candidateGroups []string) (*SensitiveCheckResult, error) {
-	if strings.TrimSpace(input.RequestID) == "" {
-		input.RequestID = common.NewRequestId()
-	}
 	policy, err := GetSensitiveWordPolicyWithError()
 	if err != nil {
 		return nil, err
 	}
+	return CheckSensitiveRequestWithPolicy(input, candidateGroups, policy)
+}
+
+// CheckSensitiveRequestWithPolicy uses the snapshot already read by the relay.
+func CheckSensitiveRequestWithPolicy(input SensitiveCheckInput, candidateGroups []string, policy SensitiveWordPolicy) (*SensitiveCheckResult, error) {
+	if !policy.Enabled || !policy.CheckPrompt {
+		return &SensitiveCheckResult{}, nil
+	}
+	if strings.TrimSpace(input.RequestID) == "" {
+		input.RequestID = common.NewRequestId()
+	}
 	input.Prompt = normalizeSensitivePrompt(input.Prompt)
-	if !policy.Enabled || !policy.CheckPrompt || input.Prompt == "" {
+	if input.Prompt == "" {
 		return &SensitiveCheckResult{}, nil
 	}
 	rules, words, matchedGroup, err := matchSensitiveRulesForGroups(

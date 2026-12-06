@@ -125,8 +125,8 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	model.InitColumnNamesForTest()
 	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}))
 	t.Cleanup(func() {
-		require.NoError(t, model.DB.Where("channel_id IN ?", []int{907, 908, 909, 910, 911}).Delete(&model.Ability{}).Error)
-		require.NoError(t, model.DB.Where("id IN ?", []int{907, 908, 909, 910, 911}).Delete(&model.Channel{}).Error)
+		require.NoError(t, model.DB.Where("channel_id IN ?", []int{907, 908, 909, 910, 911, 912}).Delete(&model.Ability{}).Error)
+		require.NoError(t, model.DB.Where("id IN ?", []int{907, 908, 909, 910, 911, 912}).Delete(&model.Channel{}).Error)
 		require.NoError(t, model.DB.Where("model_name IN ?", []string{"image-with-endpoint-metadata", "gemini-image-without-endpoint-metadata"}).Delete(&model.Model{}).Error)
 	})
 	for _, channel := range []model.Channel{
@@ -135,6 +135,7 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 		{Id: 909, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "audio-group"},
 		{Id: 910, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "untyped-image"},
 		{Id: 911, Type: constant.ChannelTypeGemini, Status: common.ChannelStatusEnabled, Name: "gemini-image-group"},
+		{Id: 912, Type: constant.ChannelTypeSora, Status: common.ChannelStatusEnabled, Name: "sora-video-group"},
 	} {
 		require.NoError(t, model.DB.Create(&channel).Error)
 	}
@@ -144,6 +145,8 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 		{Group: "audio-group", Model: "audio-without-endpoint-metadata", ChannelId: 909, Enabled: true},
 		{Group: "untyped-image", Model: "image-with-endpoint-metadata", ChannelId: 910, Enabled: true},
 		{Group: "image-group", Model: "gemini-image-without-endpoint-metadata", ChannelId: 911, Enabled: true},
+		{Group: "video-group", Model: "mixed-video", ChannelId: 908, Enabled: true},
+		{Group: "video-group", Model: "mixed-video", ChannelId: 912, Enabled: true},
 	} {
 		require.NoError(t, model.DB.Create(&ability).Error)
 	}
@@ -171,6 +174,7 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	assert.Equal(t, "2K", geminiOption.ImageCapabilities.DefaultResolution)
 	assert.False(t, geminiOption.ImageCapabilities.SupportsEditing)
 	assert.Contains(t, options, CanvasModelOption{Name: "video-without-endpoint-metadata", Group: "video-group", Capability: "video", VideoAdapter: "openai"})
+	assert.Contains(t, options, CanvasModelOption{Name: "mixed-video", Group: "video-group", Capability: "video", VideoAdapter: "unsupported"})
 	assert.Contains(t, options, CanvasModelOption{Name: "audio-without-endpoint-metadata", Group: "audio-group", Capability: "audio"})
 	assert.Contains(t, options, CanvasModelOption{Name: "image-with-endpoint-metadata", Group: "untyped-image", Capability: "text"})
 	assert.NotContains(t, options, CanvasModelOption{Name: "image-with-endpoint-metadata", Group: "untyped-image", Capability: "image"})

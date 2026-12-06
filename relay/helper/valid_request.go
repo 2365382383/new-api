@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/url"
 	"strconv"
@@ -19,7 +20,41 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const validatedRequestKey = "validated_relay_request"
+
+type validatedRequest struct {
+	storage     common.BodyStorage
+	format      types.RelayFormat
+	path        string
+	contentType string
+	request     dto.Request
+}
+
+// RememberValidatedRequest lets the relay reuse the already parsed HTTP request
+// when ingress did not replace the body.
+func RememberValidatedRequest(c *gin.Context, format types.RelayFormat, request dto.Request) {
+	value, _ := c.Get(common.KeyBodyStorage)
+	if storage, ok := value.(common.BodyStorage); ok {
+		c.Set(validatedRequestKey, validatedRequest{
+			storage: storage, format: format, path: c.Request.URL.Path,
+			contentType: c.GetHeader("Content-Type"), request: request,
+		})
+	}
+}
+
 func GetAndValidateRequest(c *gin.Context, format types.RelayFormat) (request dto.Request, err error) {
+	if value, exists := c.Get(validatedRequestKey); exists {
+		c.Set(validatedRequestKey, nil)
+		storage, _ := c.Get(common.KeyBodyStorage)
+		if cached, ok := value.(validatedRequest); ok && cached.storage == storage &&
+			cached.format == format && cached.path == c.Request.URL.Path && cached.contentType == c.GetHeader("Content-Type") {
+			if _, err := cached.storage.Seek(0, io.SeekStart); err != nil {
+				return nil, err
+			}
+			c.Request.Body = io.NopCloser(cached.storage)
+			return cached.request, nil
+		}
+	}
 	relayMode := relayconstant.Path2RelayMode(c.Request.URL.Path)
 
 	switch format {

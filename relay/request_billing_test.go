@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -134,15 +137,14 @@ func TestPrepareRequestBillingReusesPreChannelSensitiveDecision(t *testing.T) {
 		Model:    "unpriced-model-must-not-be-reached",
 		Messages: []dto.Message{{Role: "user", Content: "pre-channel-sensitive-marker"}},
 	}
-	input := model.SensitiveCheckInput{
-		RequestID: "pre-channel-cache-request", UserID: user.Id, Username: user.Username,
-		GroupName: "default", ModelName: request.Model, Endpoint: c.Request.URL.Path,
-		Protocol: string(types.RelayFormatOpenAI), Prompt: request.GetTokenCountMeta().CombineText,
-	}
-	preChannelResult, err := model.CheckSensitiveRequest(input)
-	require.NoError(t, err)
-	require.True(t, preChannelResult.Blocked)
-	common.SetContextKey(c, constant.ContextKeySensitiveWordCheckResult, preChannelResult)
+	common.SetContextKey(c, constant.ContextKeyUserId, user.Id)
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	preChannelErr := middleware.CheckSensitiveWordRequestBeforeChannelSelection(c, types.RelayFormatOpenAI, request.Model, request)
+	require.NotNil(t, preChannelErr)
+	require.Equal(t, types.ErrorCodeSensitiveWordsDetected, preChannelErr.GetErrorCode())
+	// A second policy read would fail closed with 503 instead of using the
+	// request's original decision.
+	require.NoError(t, database.Migrator().DropTable(&model.SensitiveWordPolicy{}))
 
 	info := &relaycommon.RelayInfo{
 		Request: request, UserId: user.Id, UsingGroup: "default", UserGroup: "default", TokenGroup: "default",
@@ -156,11 +158,50 @@ func TestPrepareRequestBillingReusesPreChannelSensitiveDecision(t *testing.T) {
 
 	var auditCount int64
 	require.NoError(t, database.Model(&model.SensitiveWordAuditEvent{}).
-		Where("request_id = ? AND user_id = ?", input.RequestID, user.Id).Count(&auditCount).Error)
+		Where("request_id = ? AND user_id = ?", c.GetString(common.RequestIdKey), user.Id).Count(&auditCount).Error)
 	assert.Equal(t, int64(1), auditCount, "billing must reuse the pre-channel audit decision")
 	var storedUser model.User
 	require.NoError(t, database.First(&storedUser, user.Id).Error)
 	assert.Equal(t, 1, storedUser.SensitiveWordViolationCount)
+}
+
+func TestSensitiveWordRequestReusesMetadataUntilIngressReplacesBody(t *testing.T) {
+	setupSensitiveBillingTest(t)
+	require.NoError(t, model.MigrateSensitiveWordData())
+	policy := model.GetSensitiveWordPolicy()
+	policy.Enabled = true
+	policy.CheckPrompt = true
+	require.NoError(t, model.SaveSensitiveWordPolicy(policy, 1))
+	gin.SetMode(gin.TestMode)
+	const format = types.RelayFormatOpenAI
+	for _, patched := range []bool{false, true} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+			strings.NewReader(`{"model":"gpt-test","messages":[{"role":"user","content":"original text"}]}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		require.True(t, middleware.CheckSensitiveWordBeforeChannelSelection(c, "gpt-test"))
+		check, ok := middleware.GetSensitiveWordRequestCheck(c)
+		require.True(t, ok)
+		require.True(t, check.Enabled)
+		if patched {
+			// Ingress closes and replaces the stored request body after a patch.
+			common.CleanupBodyStorage(c)
+			storage, err := common.CreateBodyStorage([]byte(`{"model":"gpt-test","messages":[{"role":"user","content":"updated text"}]}`))
+			require.NoError(t, err)
+			c.Set(common.KeyBodyStorage, storage)
+		}
+		request, err := helper.GetAndValidateRequest(c, format)
+		require.NoError(t, err)
+		meta, reused := check.TokenCountMeta(request)
+		if patched {
+			require.False(t, reused)
+			require.Contains(t, request.GetTokenCountMeta().CombineText, "updated text")
+		} else {
+			require.True(t, reused)
+			require.Contains(t, meta.CombineText, "original text")
+		}
+		common.CleanupBodyStorage(c)
+	}
 }
 
 func TestPrepareRequestBillingFailsClosedWhenObserveAuditCannotPersist(t *testing.T) {

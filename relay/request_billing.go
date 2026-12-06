@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -21,18 +22,26 @@ import (
 // provide the current request body through BodyStorage or BillingRequestInput;
 // channel retries retain the resulting billing session and pricing snapshot.
 func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	policy, policyErr := model.GetSensitiveWordPolicyWithError()
-	if policyErr != nil {
-		logger.LogWarn(c, "sensitive-word policy unavailable: "+policyErr.Error())
-		return types.NewErrorWithStatusCode(
-			errors.New("敏感词审计暂时不可用，请稍后重试"),
-			types.ErrorCodeQueryDataError, http.StatusServiceUnavailable,
-			types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog(),
-		)
+	check, checkedBeforeSelection := middleware.GetSensitiveWordRequestCheck(c)
+	var policy model.SensitiveWordPolicy
+	needSensitiveCheck := check.Enabled
+	if !checkedBeforeSelection {
+		var policyErr error
+		policy, policyErr = model.GetSensitiveWordPolicyWithError()
+		if policyErr != nil {
+			logger.LogWarn(c, "sensitive-word policy unavailable: "+policyErr.Error())
+			return types.NewErrorWithStatusCode(
+				errors.New("敏感词审计暂时不可用，请稍后重试"),
+				types.ErrorCodeQueryDataError, http.StatusServiceUnavailable,
+				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog(),
+			)
+		}
+		needSensitiveCheck = policy.Enabled && policy.CheckPrompt
 	}
-	needSensitiveCheck := policy.Enabled && policy.CheckPrompt
 	meta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
-	if info.Request != nil && (needSensitiveCheck || constant.CountToken) {
+	if cached, ok := check.TokenCountMeta(info.Request); ok {
+		meta = cached
+	} else if info.Request != nil && (needSensitiveCheck || constant.CountToken) {
 		meta = info.Request.GetTokenCountMeta()
 	} else {
 		// Avoid building CombineText when only the pricing quantities are needed.
@@ -49,20 +58,20 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	}
 
 	if needSensitiveCheck && meta != nil {
-		result, checkedBeforeSelection := common.GetContextKeyType[*model.SensitiveCheckResult](c, constant.ContextKeySensitiveWordCheckResult)
+		result := check.Result
 		if !checkedBeforeSelection {
 			candidateGroups := []string{info.UsingGroup}
 			if info.TokenGroup == "auto" {
 				candidateGroups = service.GetRequestAutoGroups(c, info.UserGroup)
 			}
 			var checkErr error
-			result, checkErr = model.CheckSensitiveRequestForGroups(model.SensitiveCheckInput{
+			result, checkErr = model.CheckSensitiveRequestWithPolicy(model.SensitiveCheckInput{
 				RequestID: c.GetString(common.RequestIdKey), UserID: info.UserId,
 				Username: c.GetString("username"), TokenID: info.TokenId,
 				TokenName: c.GetString("token_name"), GroupName: info.UsingGroup,
 				ModelName: info.OriginModelName, Endpoint: c.Request.URL.Path,
 				Protocol: string(info.RelayFormat), Prompt: meta.CombineText,
-			}, candidateGroups)
+			}, candidateGroups, policy)
 			if checkErr != nil {
 				logger.LogWarn(c, "sensitive-word audit failed: "+checkErr.Error())
 				return types.NewErrorWithStatusCode(
