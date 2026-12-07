@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -1659,7 +1660,7 @@ func UpdateUserUsedQuota(id int, quota int) {
 
 func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		return updateUserUsedQuotaAndRequestCountTx(tx, id, int64(quota), int64(count))
+		return updateUserQuotaAndUsageTx(tx, id, 0, int64(quota), int64(count))
 	})
 	if err != nil {
 		common.SysLog(common.LogText("failed to update user used quota and request count: %s", err.Error()))
@@ -1672,27 +1673,33 @@ func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
 	//}
 }
 
-func updateUserUsedQuotaAndRequestCountTx(tx *gorm.DB, id int, usedQuota, requestCount int64) error {
-	if usedQuota != 0 {
-		if err := updateUserQuotaFieldDeltaTx(tx, id, "used_quota", usedQuota); err != nil {
-			return err
-		}
-	}
-	if requestCount == 0 {
+func updateUserQuotaAndUsageTx(tx *gorm.DB, id int, quota, usedQuota, requestCount int64) error {
+	if quota == 0 && usedQuota == 0 && requestCount == 0 {
 		return nil
 	}
-	result := tx.Model(&User{}).Where("id = ? AND request_count <= ?", id, int64(2147483647)-requestCount).
-		Update("request_count", gorm.Expr("request_count + ?", requestCount))
-	return walletDeltaUpdateResult(tx, id, result)
-}
-
-func updateUserQuotaAndUsageTx(tx *gorm.DB, id int, quota, usedQuota, requestCount int64) error {
-	if quota != 0 {
-		if err := updateUserQuotaWithDeltaTx(tx, id, quota, nil); err != nil {
-			return err
-		}
+	if quota == common.MinWalletQuota || usedQuota == common.MinWalletQuota {
+		return common.ErrWalletQuotaOverflow
 	}
-	return updateUserUsedQuotaAndRequestCountTx(tx, id, usedQuota, requestCount)
+
+	query := tx.Model(&User{}).Where("id = ?", id)
+	updates := make(map[string]any, 3)
+	if quota != 0 {
+		query = whereWalletQuotaDeltaFits(query, "quota", quota)
+		updates["quota"] = gorm.Expr("quota + ?", quota)
+	}
+	if usedQuota != 0 {
+		query = whereWalletQuotaDeltaFits(query, "used_quota", usedQuota)
+		updates["used_quota"] = gorm.Expr("used_quota + ?", usedQuota)
+	}
+	if requestCount != 0 {
+		if requestCount > 0 {
+			query = query.Where("request_count <= ?", int64(math.MaxInt32)-requestCount)
+		} else {
+			query = query.Where("request_count >= ?", int64(math.MinInt32)-requestCount)
+		}
+		updates["request_count"] = gorm.Expr("request_count + ?", requestCount)
+	}
+	return walletDeltaUpdateResult(tx, id, query.Updates(updates))
 }
 
 // GetUsernameById gets username from Redis first, falls back to DB if needed

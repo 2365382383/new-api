@@ -18,15 +18,24 @@ func walletQuotaColumn(column string) bool {
 	}
 }
 
+// whereWalletQuotaDeltaFits guards a signed addition to a wallet quota column.
+// The caller supplies a known column and a nonzero delta.
+func whereWalletQuotaDeltaFits(query *gorm.DB, column string, delta int64) *gorm.DB {
+	if delta > 0 {
+		return query.Where(column+" <= ?", common.MaxWalletQuota-delta)
+	}
+	return query.Where(column+" >= ?", common.MinWalletQuota-delta)
+}
+
 // updateUserQuotaWithDeltaTx applies a signed wallet delta and optional user
 // updates in one guarded UPDATE. The predicate prevents SQL integer wraparound
 // even when the caller is already inside a larger business transaction.
-func updateUserQuotaWithDeltaTx(tx *gorm.DB, userID int, delta int64, updates map[string]interface{}) error {
+func updateUserQuotaWithDeltaTx(tx *gorm.DB, userID int, delta int64, updates map[string]any) error {
 	if delta == common.MinWalletQuota {
 		return common.ErrWalletQuotaOverflow
 	}
 	if updates == nil {
-		updates = make(map[string]interface{})
+		updates = make(map[string]any)
 	}
 	if delta == 0 {
 		if len(updates) == 0 {
@@ -41,17 +50,9 @@ func updateUserQuotaWithDeltaTx(tx *gorm.DB, userID int, delta int64, updates ma
 		}
 		return nil
 	}
-	if delta > 0 {
-		updates["quota"] = gorm.Expr("quota + ?", delta)
-		result := tx.Model(&User{}).
-			Where("id = ? AND quota <= ?", userID, common.MaxWalletQuota-delta).
-			Updates(updates)
-		return walletDeltaUpdateResult(tx, userID, result)
-	}
 	updates["quota"] = gorm.Expr("quota + ?", delta)
-	result := tx.Model(&User{}).
-		Where("id = ? AND quota >= ?", userID, common.MinWalletQuota-delta).
-		Updates(updates)
+	query := whereWalletQuotaDeltaFits(tx.Model(&User{}).Where("id = ?", userID), "quota", delta)
+	result := query.Updates(updates)
 	return walletDeltaUpdateResult(tx, userID, result)
 }
 
@@ -110,19 +111,7 @@ func updateUserQuotaFieldDeltaTx(tx *gorm.DB, userID int, column string, delta i
 	if delta == 0 {
 		return nil
 	}
-	field := gorm.Expr(column+" + ?", delta)
-	query := tx.Model(&User{}).Where("id = ?", userID)
-	if column == "quota" {
-		if delta > 0 {
-			query = query.Where("quota <= ?", common.MaxWalletQuota-delta)
-		} else {
-			query = query.Where("quota >= ?", common.MinWalletQuota-delta)
-		}
-	} else if delta > 0 {
-		query = query.Where(column+" <= ?", common.MaxWalletQuota-delta)
-	} else {
-		query = query.Where(column+" >= ?", common.MinWalletQuota-delta)
-	}
-	result := query.Update(column, field)
+	query := whereWalletQuotaDeltaFits(tx.Model(&User{}).Where("id = ?", userID), column, delta)
+	result := query.Update(column, gorm.Expr(column+" + ?", delta))
 	return walletDeltaUpdateResult(tx, userID, result)
 }

@@ -81,7 +81,7 @@ func batchUpdate() {
 		})
 		if err != nil {
 			common.SysLog(common.LogText("failed to batch update token quota: %s", err.Error()))
-			requeueBatchRecord(BatchUpdateTypeTokenQuota, id, delta)
+			requeueBatchRecord(BatchUpdateTypeTokenQuota, id, delta, err)
 		}
 	}
 	for id, delta := range stores[BatchUpdateTypeChannelUsedQuota] {
@@ -90,7 +90,7 @@ func batchUpdate() {
 		})
 		if err != nil {
 			common.SysLog(common.LogText("failed to batch update channel used quota: %s", err.Error()))
-			requeueBatchRecord(BatchUpdateTypeChannelUsedQuota, id, delta)
+			requeueBatchRecord(BatchUpdateTypeChannelUsedQuota, id, delta, err)
 		}
 	}
 
@@ -114,15 +114,15 @@ func batchUpdate() {
 		})
 		if err != nil {
 			common.SysLog(common.LogText("failed to batch update user quota, used quota and request count: %s", err.Error()))
-			requeueBatchRecord(BatchUpdateTypeUserQuota, id, quota)
-			requeueBatchRecord(BatchUpdateTypeUsedQuota, id, usedQuota)
-			requeueBatchRecord(BatchUpdateTypeRequestCount, id, requestCount)
+			requeueBatchRecord(BatchUpdateTypeUserQuota, id, quota, err)
+			requeueBatchRecord(BatchUpdateTypeUsedQuota, id, usedQuota, err)
+			requeueBatchRecord(BatchUpdateTypeRequestCount, id, requestCount, err)
 		}
 	}
 }
 
-func requeueBatchRecord(recordType, id int, value int64) {
-	if value != 0 {
+func requeueBatchRecord(recordType, id int, value int64, err error) {
+	if value != 0 && !errors.Is(err, gorm.ErrRecordNotFound) {
 		addNewRecord(recordType, id, value)
 	}
 }

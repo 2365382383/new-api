@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sync"
 	"testing"
@@ -206,6 +207,139 @@ func TestBillingLegacyRootConcurrentInitialization(t *testing.T) {
 }
 
 func (preBillingMidjourney) TableName() string { return "midjourneys" }
+
+func TestBatchQuotaDatabaseMatrix(t *testing.T) {
+	for _, driver := range []struct {
+		name    string
+		dialect common.DatabaseType
+		dsn     string
+	}{
+		{"sqlite", common.DatabaseTypeSQLite, ""},
+		{"mysql", common.DatabaseTypeMySQL, os.Getenv("TEST_MYSQL_DSN")},
+		{"postgres", common.DatabaseTypePostgreSQL, os.Getenv("TEST_POSTGRES_DSN")},
+	} {
+		t.Run(driver.name, func(t *testing.T) {
+			if driver.name != "sqlite" && driver.dsn == "" {
+				t.Skip("isolated test DSN is not configured")
+			}
+			db := openSensitiveWordMatrixDB(t, driver.name, driver.dsn)
+			require.NoError(t, db.AutoMigrate(&User{}, &Token{}, &Channel{}))
+			versionQuery := "SELECT version()"
+			if driver.name == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+
+			previousDB, previousStores := DB, batchUpdateStores
+			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+			previousRedis, previousBatch := common.RedisEnabled, common.BatchUpdateEnabled
+			DB = db
+			common.SetDatabaseTypes(driver.dialect, previousLog)
+			common.RedisEnabled, common.BatchUpdateEnabled = false, true
+			batchUpdateStores = make([]map[int]int64, BatchUpdateTypeCount)
+			for i := range batchUpdateStores {
+				batchUpdateStores[i] = make(map[int]int64)
+			}
+			t.Cleanup(func() {
+				DB, batchUpdateStores = previousDB, previousStores
+				common.SetDatabaseTypes(previousMain, previousLog)
+				common.RedisEnabled, common.BatchUpdateEnabled = previousRedis, previousBatch
+			})
+
+			writes := make(map[string]int)
+			failUserUpdate := false
+			require.NoError(t, db.Callback().Update().After("gorm:update").Register("test_batch_writes", func(tx *gorm.DB) {
+				if tx.Error != nil || tx.Statement.SQL.Len() == 0 {
+					return
+				}
+				writes[tx.Statement.Table]++
+				if failUserUpdate && tx.Statement.Table == "users" {
+					_ = tx.AddError(errors.New("temporary batch write failure"))
+				}
+			}))
+
+			t.Run("deleted rows leave the queue", func(t *testing.T) {
+				user := User{Username: "deleted-batch-user", AffCode: "batch-deleted", Quota: 100}
+				require.NoError(t, db.Create(&user).Error)
+				token := Token{UserId: user.Id, Key: "deleted-batch-token", RemainQuota: 100}
+				require.NoError(t, db.Create(&token).Error)
+				channel := Channel{Name: "deleted-batch-channel", Key: "batch-channel"}
+				require.NoError(t, db.Create(&channel).Error)
+
+				require.NoError(t, DecreaseUserQuota(user.Id, 10, false))
+				UpdateUserUsedQuotaAndRequestCount(user.Id, 10)
+				require.NoError(t, DecreaseTokenQuota(token.Id, token.Key, 10))
+				UpdateChannelUsedQuota(channel.Id, 10)
+				require.NoError(t, db.Delete(&user).Error)
+				require.NoError(t, token.Delete())
+				require.NoError(t, db.Delete(&channel).Error)
+
+				clear(writes)
+				batchUpdate()
+				require.Equal(t, map[string]int{"users": 1, "tokens": 1, "channels": 1}, writes)
+				clear(writes)
+				batchUpdate()
+				require.Empty(t, writes)
+			})
+
+			t.Run("one user write rolls back and retries as a unit", func(t *testing.T) {
+				user := User{Username: "retry-batch-user", AffCode: "batch-retry", Quota: 5_000_000_000, UsedQuota: 55, RequestCount: 2}
+				require.NoError(t, db.Create(&user).Error)
+				require.NoError(t, DecreaseUserQuota(user.Id, 13, false))
+				UpdateUserUsedQuotaAndRequestCount(user.Id, 13)
+
+				clear(writes)
+				failUserUpdate = true
+				batchUpdate()
+				failUserUpdate = false
+				require.Equal(t, 1, writes["users"])
+				var stored User
+				require.NoError(t, db.First(&stored, user.Id).Error)
+				require.Equal(t, user.Quota, stored.Quota)
+				require.Equal(t, user.UsedQuota, stored.UsedQuota)
+				require.Equal(t, user.RequestCount, stored.RequestCount)
+
+				clear(writes)
+				batchUpdate()
+				require.Equal(t, 1, writes["users"])
+				require.NoError(t, db.First(&stored, user.Id).Error)
+				require.Equal(t, user.Quota-13, stored.Quota)
+				require.Equal(t, user.UsedQuota+13, stored.UsedQuota)
+				require.Equal(t, user.RequestCount+1, stored.RequestCount)
+				clear(writes)
+				batchUpdate()
+				require.Empty(t, writes)
+			})
+
+			for _, tc := range []struct {
+				name                              string
+				quota, usedQuota                  int64
+				requestCount                      int
+				quotaDelta, usedDelta, countDelta int64
+			}{
+				{"wallet overflow", common.MaxWalletQuota, 100, 1, 1, 1, 1},
+				{"wallet underflow", common.MinWalletQuota, 100, 1, -1, 1, 1},
+				{"usage overflow", 100, common.MaxWalletQuota, 1, -1, 1, 1},
+				{"usage underflow", 100, common.MinWalletQuota, 1, 1, -1, 1},
+				{"count overflow", 100, 100, math.MaxInt32, -1, 1, 1},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					user := User{Username: tc.name, AffCode: tc.name, Quota: tc.quota, UsedQuota: tc.usedQuota, RequestCount: tc.requestCount}
+					require.NoError(t, db.Create(&user).Error)
+					err := updateUserQuotaAndUsageTx(db, user.Id, tc.quotaDelta, tc.usedDelta, tc.countDelta)
+					require.ErrorIs(t, err, common.ErrWalletQuotaOverflow)
+					var stored User
+					require.NoError(t, db.First(&stored, user.Id).Error)
+					require.Equal(t, user.Quota, stored.Quota)
+					require.Equal(t, user.UsedQuota, stored.UsedQuota)
+					require.Equal(t, user.RequestCount, stored.RequestCount)
+				})
+			}
+		})
+	}
+}
 
 func TestBillingOperationDatabaseMatrix(t *testing.T) {
 	for _, driver := range []struct {
