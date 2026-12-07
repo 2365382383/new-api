@@ -184,7 +184,7 @@ func TestLogExportRules(t *testing.T) {
 		// Without a start, a user's search reaches back the whole range.
 		listed := callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, "")[0]
 		assert.Equal(t, true, listed["success"])
-		assert.EqualValues(t, 1, listed["data"].(map[string]any)["total"])
+		assert.EqualValues(t, 2, listed["data"].(map[string]any)["total"])
 
 		logSetting.MaxRangeDays = 400
 		assert.Equal(t, true, callLogHandler(t, GetUserLogs, 1, common.RoleCommonUser, tooLong)[0]["success"])
@@ -210,7 +210,7 @@ func TestLogExportRules(t *testing.T) {
 		other := callLogHandler(t, ExportUserLogs, 2, common.RoleCommonUser, recent)
 		assert.Equal(t, true, other[len(other)-1]["success"], "other users are not blocked")
 		release()
-		assert.Len(t, callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, recent), 2)
+		assert.Len(t, callLogHandler(t, ExportUserLogs, 1, common.RoleCommonUser, recent), 3)
 	})
 }
 

@@ -10,13 +10,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
-	hostdto "github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -163,56 +164,50 @@ func TestApplyPlaygroundGroupOverrideRejectsUnavailableGroup(t *testing.T) {
 	}
 }
 
-func TestImageGenerationEndpointRequiresChannelSpecificSupport(t *testing.T) {
+func TestDistributePlaygroundImageUsesConfiguredChannel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
 	oldDB, oldLogDB := model.DB, model.LOG_DB
-	db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{})
+	oldMainType, oldLogType := common.MainDatabaseType(), common.LogDatabaseType()
+	oldMemoryCache := common.MemoryCacheEnabled
+	db, err := gorm.Open(sqlite.Open(t.TempDir()+"/routing.db"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	model.DB, model.LOG_DB = db, db
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	model.InitColumnNamesForTest()
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Model{}))
-	require.NoError(t, db.Create(&model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled}).Error)
-	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "gpt-image-2", ChannelId: 1, Enabled: true}).Error)
-	require.NoError(t, db.Create(&model.Model{ModelName: "gpt-image-2", Endpoints: `{"image-generation":{"path":"/v1/images/generations","method":"POST"}}`, Status: 1}).Error)
-	model.InvalidatePricingCache()
+	common.MemoryCacheEnabled = false
 	t.Cleanup(func() {
-		sqlDB, closeErr := db.DB()
-		if closeErr == nil {
-			_ = sqlDB.Close()
-		}
 		model.DB, model.LOG_DB = oldDB, oldLogDB
-		model.InvalidatePricingCache()
+		common.SetDatabaseTypes(oldMainType, oldLogType)
+		model.InitColumnNamesForTest()
+		common.MemoryCacheEnabled = oldMemoryCache
+		require.NoError(t, sqlDB.Close())
 	})
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Model{}, &model.Option{}))
 
-	tests := []struct {
-		name        string
-		channelType int
-		model       string
-		want        bool
-	}{
-		{
-			name:        "gpt image remains available on openai compatible channel",
-			channelType: constant.ChannelTypeOpenAI,
-			model:       "gpt-image-2",
-			want:        true,
-		},
-		{
-			name:        "text model is not available on image generation endpoint",
-			channelType: constant.ChannelTypeOpenAI,
-			model:       "gpt-4o-mini",
-			want:        false,
-		},
+	const modelName = "playground-vendor-image"
+	channel := model.Channel{
+		Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled,
+		Group: "default", Models: modelName, Key: "test-key",
 	}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, channel.AddAbilities(nil))
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			channel := &model.Channel{Type: tt.channelType}
-			got, _ := model.ChannelSatisfiesFilters(channel, tt.model, []hostdto.ChannelFilter{{
-				Kind:         hostdto.FilterEndpointType,
-				EndpointType: constant.EndpointTypeImageGeneration,
-			}})
-			if got != tt.want {
-				t.Fatalf("ChannelSatisfiesFilters(type=%d, model=%q) = %v, want %v", tt.channelType, tt.model, got, tt.want)
-			}
-		})
-	}
+	engine := gin.New()
+	engine.POST("/pg/images/generations", BodyStorageCleanup(), func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		c.Next()
+	}, Distribute(), func(c *gin.Context) {
+		assert.Equal(t, channel.Id, common.GetContextKeyInt(c, constant.ContextKeyChannelId))
+		c.Status(http.StatusNoContent)
+	})
+	body := strings.NewReader(`{"model":"` + modelName + `","prompt":"a photo"}`)
+	request := httptest.NewRequest(http.MethodPost, "/pg/images/generations", body)
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+	assert.Equal(t, http.StatusNoContent, recorder.Code, recorder.Body.String())
 }

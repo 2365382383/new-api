@@ -39,15 +39,6 @@ func isPlaygroundRelayRequest(path string) bool {
 		strings.HasPrefix(path, "/pg/images/edits")
 }
 
-func relayEndpointType(path string) constant.EndpointType {
-	switch relayconstant.Path2RelayMode(path) {
-	case relayconstant.RelayModeImagesGenerations, relayconstant.RelayModeImagesEdits:
-		return constant.EndpointTypeImageGeneration
-	default:
-		return ""
-	}
-}
-
 func Distribute() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		var channel *model.Channel
@@ -57,16 +48,12 @@ func Distribute() func(c *gin.Context) {
 			}
 		}()
 		constraints := service.GetChannelConstraints(c)
+		// Image relay follows the RC.51 channel path and plugin bindings. Model
+		// catalog metadata is used for discovery.
 		constraints.AddFilter(taskdto.ChannelFilter{
 			Kind:        taskdto.FilterRequestPath,
 			RequestPath: c.Request.URL.Path,
 		})
-		if endpointType := relayEndpointType(c.Request.URL.Path); endpointType != "" {
-			constraints.AddFilter(taskdto.ChannelFilter{
-				Kind:         taskdto.FilterEndpointType,
-				EndpointType: endpointType,
-			})
-		}
 		service.AppendTaskPluginIdentityFilter(c, c.GetString("expected_task_plugin_key"))
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {

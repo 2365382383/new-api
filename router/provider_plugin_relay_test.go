@@ -860,7 +860,7 @@ func TestPluginConverter(t *testing.T) {
 			assert.EqualValues(t, 1000, outcome.log.PromptTokens, "usage comes from the converted reply")
 			assert.EqualValues(t, 2000, outcome.log.CompletionTokens)
 			assert.Positive(t, outcome.log.Quota)
-			assert.Equal(t, outcome.log.Quota, outcome.quota)
+			assert.EqualValues(t, outcome.log.Quota, outcome.quota)
 			if tc.stream {
 				assert.True(t, strings.HasPrefix(outcome.header.Get("Content-Type"), "text/event-stream"))
 				assert.Contains(t, outcome.body, `"content":"one"`)
@@ -1316,7 +1316,7 @@ func TestPluginStreamErrors(t *testing.T) {
 		assert.Equal(t, output, strings.ReplaceAll("data: "+rest, ": PING\n\n", ""))
 		assert.EqualValues(t, 2000, outcome.log.CompletionTokens)
 		assert.Positive(t, outcome.quota)
-		assert.Equal(t, outcome.log.Quota, outcome.quota)
+		assert.EqualValues(t, outcome.log.Quota, outcome.quota)
 	})
 
 	t.Run("an error after output ends the stream as a read error does", func(t *testing.T) {

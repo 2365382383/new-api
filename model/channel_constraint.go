@@ -10,7 +10,6 @@ import (
 
 var filterEvalOrder = []dto.ChannelFilterKind{
 	dto.FilterRequestPath,
-	dto.FilterEndpointType,
 	dto.FilterTaskPluginEndpoint,
 	dto.FilterTaskPluginIdentity,
 	dto.FilterResponsesWebSocket,
@@ -101,15 +100,6 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		}
 		config := ch.GetOtherSettings().AdvancedCustom
 		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
-	case dto.FilterEndpointType:
-		switch filter.EndpointType {
-		case "":
-			return true
-		case constant.EndpointTypeImageGeneration:
-			return ModelDeclaresEndpoint(modelName, constant.EndpointTypeImageGeneration)
-		default:
-			return true
-		}
 	case dto.FilterTaskPluginIdentity:
 		if filter.TaskPluginKey == "" {
 			return ch.Type != constant.ChannelTypeTaskPlugin || providerChannelServes(ch, filter.RequestPath, modelName)

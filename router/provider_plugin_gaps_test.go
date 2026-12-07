@@ -115,7 +115,7 @@ func TestGapsChainedRequests(t *testing.T) {
 		assert.EqualValues(t, 1000, outcome.log.PromptTokens)
 		assert.EqualValues(t, 2000, outcome.log.CompletionTokens)
 		assert.Positive(t, outcome.quota)
-		assert.Equal(t, outcome.log.Quota, outcome.quota)
+		assert.EqualValues(t, outcome.log.Quota, outcome.quota)
 		assert.EqualValues(t, 1, consumeLogCount(t), "the chain is one billed call")
 	})
 
@@ -183,7 +183,7 @@ export function convertStreamEvent() { return {}; }
 	assert.EqualValues(t, 1000, outcome.log.PromptTokens)
 	assert.EqualValues(t, 2000, outcome.log.CompletionTokens)
 	assert.Positive(t, outcome.quota)
-	assert.Equal(t, outcome.log.Quota, outcome.quota)
+	assert.EqualValues(t, outcome.log.Quota, outcome.quota)
 }
 
 // webSocketVendor is an upstream WebSocket session: it reads the two opening
@@ -312,7 +312,7 @@ export function convertStreamEvent(ctx, input) {
 			assert.EqualValues(t, 1000, outcome.log.PromptTokens)
 			assert.EqualValues(t, 2000, outcome.log.CompletionTokens)
 			assert.Positive(t, outcome.quota)
-			assert.Equal(t, outcome.log.Quota, outcome.quota)
+			assert.EqualValues(t, outcome.log.Quota, outcome.quota)
 		})
 	}
 }
@@ -545,7 +545,7 @@ export function convertStreamEvent(ctx, input) {
 		assert.Equal(t, plain.log.PromptTokens, searched.log.PromptTokens)
 		assert.Equal(t, plain.log.CompletionTokens, searched.log.CompletionTokens)
 		assert.InDelta(t, 2*price/1000*common.QuotaPerUnit, float64(searched.quota-plain.quota), 1, "two calls at the tool price")
-		assert.Equal(t, searched.log.Quota, searched.quota)
+		assert.EqualValues(t, searched.log.Quota, searched.quota)
 	})
 
 	t.Run("stream", func(t *testing.T) {
@@ -556,7 +556,7 @@ export function convertStreamEvent(ctx, input) {
 		require.Equal(t, http.StatusOK, outcome.status, outcome.body)
 		assert.JSONEq(t, wantSurcharges, gjson.Get(outcome.log.Other, "tool_surcharges").Raw, "the counts of the events add up")
 		assert.Positive(t, outcome.quota)
-		assert.Equal(t, outcome.log.Quota, outcome.quota)
+		assert.EqualValues(t, outcome.log.Quota, outcome.quota)
 	})
 }
 
@@ -624,7 +624,7 @@ export function convertStreamEvent(ctx, input) {
 		assert.EqualValues(t, 1000, outcome.log.PromptTokens)
 		assert.EqualValues(t, 2000, outcome.log.CompletionTokens)
 		assert.Positive(t, outcome.quota)
-		assert.Equal(t, outcome.log.Quota, outcome.quota)
+		assert.EqualValues(t, outcome.log.Quota, outcome.quota)
 	})
 
 	t.Run("an exception is a plugin error", func(t *testing.T) {

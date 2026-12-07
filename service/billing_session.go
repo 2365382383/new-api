@@ -649,9 +649,10 @@ func (s *BillingSession) shouldTrust(c *gin.Context) bool {
 		return false
 	}
 
-	// 检查令牌是否充足
+	// 纯数据库和 Redis 账务都复用认证阶段读取的余额。仅 Redis 认证时，
+	// 有限额令牌仍由数据库预扣检查余额。
 	tokenTrusted := s.relayInfo.TokenUnlimited
-	if !tokenTrusted && model.RedisBillingFastPathEnabled() {
+	if !tokenTrusted && (!common.RedisEnabled || model.RedisBillingFastPathEnabled()) {
 		tokenQuota := common.GetContextKeyInt64(c, constant.ContextKey("token_quota"))
 		tokenTrusted = float64(tokenQuota) > trustQuota
 	}
