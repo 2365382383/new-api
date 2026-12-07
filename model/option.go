@@ -67,7 +67,7 @@ func normalizeStoredGroupTypeAssignments(value string) (string, error) {
 func AllOption() ([]*Option, error) {
 	var options []*Option
 	var err error
-	err = DB.Find(&options).Error
+	err = DB.Not(&Option{Key: groupRenameHistoryOptionKey}).Find(&options).Error
 	return options, err
 }
 
@@ -316,6 +316,9 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == groupRenameHistoryOptionKey {
+		return common.NewMessage("Invalid parameters")
+	}
 	if key == playgroundImageConcurrencyKey {
 		if _, _, err := normalizePlaygroundImageMaxConcurrency(value); err != nil {
 			return err
@@ -444,7 +447,7 @@ func UpdateOption(key string, value string) error {
 			return errors.New("group descriptions must be updated through the group access API")
 		}
 	}
-	if key == perf_metrics_setting.ExclusionRulesOption {
+	if key == perf_metrics_setting.ExclusionRulesOption || isGroupOption(key) {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsRequestPolicyOption(key) {
@@ -505,12 +508,22 @@ func UpdateOptionsBulk(values map[string]string) error {
 		}
 	}
 	normalizedValues := make(map[string]string, len(values))
+	var groups []string
+	var hasGroupOption bool
 	for key, value := range values {
 		normalizedValue, err := normalizeOptionValue(key, value)
 		if err != nil {
 			return err
 		}
 		normalizedValues[key] = normalizedValue
+		if isGroupOption(key) {
+			hasGroupOption = true
+			names, err := groupsInOption(key, normalizedValue)
+			if err != nil {
+				return fmt.Errorf("invalid option %s: %w", key, err)
+			}
+			groups = append(groups, names...)
+		}
 	}
 	var policySnapshot *RequestPolicySnapshot
 	for key := range normalizedValues {
@@ -537,6 +550,14 @@ func UpdateOptionsBulk(values map[string]string) error {
 	}
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		var history map[string]string
+		if hasGroupOption {
+			var err error
+			history, err = lockGroupReferences(tx)
+			if err != nil {
+				return err
+			}
+		}
 		for k, v := range normalizedValues {
 			option := Option{Key: k}
 			if err := tx.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
@@ -547,7 +568,8 @@ func UpdateOptionsBulk(values map[string]string) error {
 				return err
 			}
 		}
-		return nil
+		// A bulk save may also define the groups it references.
+		return checkRenamedGroupReferences(tx, history, groups)
 	})
 	if err != nil {
 		return err
@@ -579,6 +601,9 @@ func UpdateGroupTypeOptions(groupTypesJSON, groupTypeMapJSON string) error {
 	defer groupTypeOptionsUpdateMutex.Unlock()
 
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		if _, err := lockGroupReferences(tx); err != nil {
+			return err
+		}
 		var groupRatios map[string]float64
 		var storedGroupRatios Option
 		err := tx.Where(&Option{Key: groupRatioOptionKey}).First(&storedGroupRatios).Error

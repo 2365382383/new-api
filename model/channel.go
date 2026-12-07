@@ -517,6 +517,14 @@ func BatchInsertChannels(channels []Channel) error {
 		}
 	}()
 
+	var groups []string
+	for _, channel := range channels {
+		groups = append(groups, channel.GetGroups()...)
+	}
+	if err := CheckGroupReferences(tx, groups...); err != nil {
+		tx.Rollback()
+		return err
+	}
 	// Keep each chunk backed by channels so generated IDs reach the caller.
 	for chunk := range slices.Chunk(channels, 50) {
 		if err := tx.Create(&chunk).Error; err != nil {
@@ -606,14 +614,20 @@ func (channel *Channel) GetStatusCodeMapping() string {
 }
 
 func (channel *Channel) Insert() error {
-	var err error
-	err = DB.Create(channel).Error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := CheckGroupReferences(tx, channel.GetGroups()...); err != nil {
+			return err
+		}
+		if err := tx.Create(channel).Error; err != nil {
+			return err
+		}
+		return channel.AddAbilities(tx)
+	})
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	err = channel.AddAbilities(nil)
-	return err
+	BumpSyncTopic(SyncTopicChannels)
+	return nil
 }
 
 // Update writes an edited channel, all but its key: a key changes only through
@@ -653,15 +667,23 @@ func (channel *Channel) Update() error {
 			}
 		}
 	}
-	var err error
-	err = DB.Model(channel).Omit("key").Updates(channel).Error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := CheckGroupReferences(tx, channel.GetGroups()...); err != nil {
+			return err
+		}
+		if err := tx.Model(channel).Omit("key").Updates(channel).Error; err != nil {
+			return err
+		}
+		if err := tx.First(channel, "id = ?", channel.Id).Error; err != nil {
+			return err
+		}
+		return channel.UpdateAbilities(tx)
+	})
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
-	return err
+	BumpSyncTopic(SyncTopicChannels)
+	return nil
 }
 
 func (channel *Channel) UpdateResponseTime(responseTime int64) {
@@ -1045,27 +1067,31 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := CheckGroupReferences(tx, updateData.GetGroups()...); err != nil {
+			return err
+		}
+		if err := tx.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error; err != nil {
+			return err
+		}
+		if shouldReCreateAbilities {
+			var channels []Channel
+			if err := tx.Where("tag = ?", updatedTag).Find(&channels).Error; err != nil {
+				return err
+			}
+			for _, channel := range channels {
+				if err := channel.UpdateAbilities(tx); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return updateAbilityByTag(tx, tag, newTag, priority, weight)
+	})
 	if err != nil {
 		return err
 	}
-	defer BumpSyncTopic(SyncTopicChannels)
-	if shouldReCreateAbilities {
-		channels, err := GetChannelsByTag(updatedTag, false, false)
-		if err == nil {
-			for _, channel := range channels {
-				err = channel.UpdateAbilities(nil)
-				if err != nil {
-					common.SysLog(common.LogText("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
-				}
-			}
-		}
-	} else {
-		err := UpdateAbilityByTag(tag, newTag, priority, weight)
-		if err != nil {
-			return err
-		}
-	}
+	BumpSyncTopic(SyncTopicChannels)
 	return nil
 }
 

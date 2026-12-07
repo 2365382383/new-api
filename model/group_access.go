@@ -38,6 +38,9 @@ type GroupAccessPatch struct {
 }
 
 func groupAccessValues(tx *gorm.DB) (map[string]string, error) {
+	if _, err := lockGroupReferences(tx); err != nil {
+		return nil, err
+	}
 	// The backup row is a durable per-installation mutex, including when the
 	// two configuration rows do not yet exist. Database locks serialize
 	// administrators across blue/green instances as well as inside a process.

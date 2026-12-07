@@ -45,76 +45,82 @@ func RenameGroup(request GroupRenameRequest) error {
 	groupRenameMutex <- struct{}{}
 	defer func() { <-groupRenameMutex }()
 
-	// Discover candidates with ordinary reads. On MySQL, a locking scan on an
-	// unindexed group column can lock unrelated billing and token rows.
-	var tokens []Token
-	if err := DB.Select("id", "key", "group", "auto_groups").
-		Where(groupRenameMatch(commonGroupCol)+" OR auto_groups <> ''", oldName).
-		Find(&tokens).Error; err != nil {
-		return err
-	}
-	tokenIDs := make([]int, 0)
-	for _, token := range tokens {
-		groups, err := decodeAutoGroups(token.AutoGroups)
-		if err != nil {
-			if token.Group != oldName && !strings.Contains(token.AutoGroups, oldName) {
-				continue
-			}
-			return fmt.Errorf("token %d has invalid auto groups: %w", token.Id, err)
-		}
-		if token.Group != oldName && !containsGroup(groups, oldName) {
-			continue
-		}
-		tokenIDs = append(tokenIDs, token.Id)
-		if err := invalidateTokenCacheForMutation(token.Key); err != nil {
-			return fmt.Errorf("invalidate token cache: %w", err)
-		}
-	}
-
-	var userIDs, planIDs, subscriptionIDs, channelIDs []int
-	if err := DB.Model(&User{}).Where(groupRenameMatch(commonGroupCol), oldName).
-		Pluck("id", &userIDs).Error; err != nil {
-		return err
-	}
-	planColumns := []string{"upgrade_group", "downgrade_group", "applicable_group"}
-	subscriptionColumns := append([]string{"prev_user_group"}, planColumns...)
-	if err := findGroupRenameIDs(&SubscriptionPlan{}, planColumns, oldName, &planIDs); err != nil {
-		return err
-	}
-	if err := findGroupRenameIDs(&UserSubscription{}, subscriptionColumns, oldName, &subscriptionIDs); err != nil {
-		return err
-	}
-	var channelCandidates []Channel
-	if err := DB.Select("id", "group").Where(commonGroupCol+" LIKE ? ESCAPE '!'", likeContains(oldName)).
-		Find(&channelCandidates).Error; err != nil {
-		return err
-	}
-	for _, channel := range channelCandidates {
-		if _, containsOldGroup := renameCommaSeparatedGroup(channel.Group, oldName, newName); containsOldGroup {
-			channelIDs = append(channelIDs, channel.Id)
-		}
-	}
-	var sensitiveRuleIDs, imageBatchIDs []int64
-	if err := DB.Model(&SensitiveWordRuleGroup{}).Where("group_name = ?", oldName).
-		Where(groupRenameMatch("group_name"), oldName).
-		Order("rule_id").Pluck("rule_id", &sensitiveRuleIDs).Error; err != nil {
-		return err
-	}
-	if err := DB.Model(&PlaygroundImageBatch{}).Where(groupRenameMatch("request_group"), oldName).
-		Pluck("id", &imageBatchIDs).Error; err != nil {
-		return err
-	}
-
 	var changedOptions []groupRenameOption
 	var affectedTokenKeys []string
 	var sensitiveRulesChanged bool
+	var userIDs, planIDs []int
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		history, err := lockGroupReferences(tx)
+		if err != nil {
+			return err
+		}
+
+		// Group reference writers use the same database lock. Discover IDs with
+		// ordinary reads so MySQL never takes a range lock on unrelated rows.
+		var tokens []Token
+		if err := tx.Select("id", "key", "group", "auto_groups").
+			Where(groupRenameMatch(commonGroupCol)+" OR auto_groups <> ''", oldName).
+			Find(&tokens).Error; err != nil {
+			return err
+		}
+		tokenIDs := make([]int, 0)
+		for _, token := range tokens {
+			groups, err := decodeAutoGroups(token.AutoGroups)
+			if err != nil {
+				if token.Group != oldName && !strings.Contains(token.AutoGroups, oldName) {
+					continue
+				}
+				return fmt.Errorf("token %d has invalid auto groups: %w", token.Id, err)
+			}
+			if token.Group != oldName && !containsGroup(groups, oldName) {
+				continue
+			}
+			tokenIDs = append(tokenIDs, token.Id)
+			if err := invalidateTokenCacheForMutation(token.Key); err != nil {
+				return fmt.Errorf("invalidate token cache: %w", err)
+			}
+		}
+
+		var subscriptionIDs, channelIDs []int
+		if err := tx.Model(&User{}).Where(groupRenameMatch(commonGroupCol), oldName).
+			Pluck("id", &userIDs).Error; err != nil {
+			return err
+		}
+		planColumns := []string{"upgrade_group", "downgrade_group", "applicable_group"}
+		subscriptionColumns := append([]string{"prev_user_group"}, planColumns...)
+		if err := findGroupRenameIDs(tx, &SubscriptionPlan{}, planColumns, oldName, &planIDs); err != nil {
+			return err
+		}
+		if err := findGroupRenameIDs(tx, &UserSubscription{}, subscriptionColumns, oldName, &subscriptionIDs); err != nil {
+			return err
+		}
+		var channelCandidates []Channel
+		if err := tx.Select("id", "group").Where(commonGroupCol+" LIKE ? ESCAPE '!'", likeContains(oldName)).
+			Find(&channelCandidates).Error; err != nil {
+			return err
+		}
+		for _, channel := range channelCandidates {
+			if _, containsOldGroup := renameCommaSeparatedGroup(channel.Group, oldName, newName); containsOldGroup {
+				channelIDs = append(channelIDs, channel.Id)
+			}
+		}
+		var sensitiveRuleIDs, imageBatchIDs []int64
+		if err := tx.Model(&SensitiveWordRuleGroup{}).Where("group_name = ?", oldName).
+			Where(groupRenameMatch("group_name"), oldName).
+			Order("rule_id").Pluck("rule_id", &sensitiveRuleIDs).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&PlaygroundImageBatch{}).Where(groupRenameMatch("request_group"), oldName).
+			Pluck("id", &imageBatchIDs).Error; err != nil {
+			return err
+		}
+
 		optionKeys := []string{
 			"GroupRatio", "UserUsableGroups", GroupPublicOptionKey, "TopupGroupRatio",
 			"GroupGroupRatio", "group_ratio_setting.group_type_map",
 			"group_ratio_setting.group_special_usable_group", "AutoGroups",
 			"ModelRequestRateLimitGroup", RegistrationGroupPolicyOptionKey,
-			groupAccessBackupOptionKey, "group_ratio_setting.group_ratio", "group_ratio_setting.group_group_ratio",
+			groupAccessBackupOptionKey, groupRatioConfigOptionKey, "group_ratio_setting.group_group_ratio",
 			operation_setting.AmountDiscountEligibleGroupsOptionKey, request_plugin_setting.InstancesOption,
 		}
 		var options []Option
@@ -131,7 +137,7 @@ func RenameGroup(request GroupRenameRequest) error {
 		}
 		groupRatioKey := groupRatioOptionKey
 		if _, exists := byKey[groupRatioKey]; !exists {
-			groupRatioKey = "group_ratio_setting.group_ratio"
+			groupRatioKey = groupRatioConfigOptionKey
 		}
 		groupRatio, err := decodeFloatMap(byKey, groupRatioKey, true)
 		if err != nil {
@@ -154,7 +160,7 @@ func RenameGroup(request GroupRenameRequest) error {
 			return err
 		}
 		if groupRatioKey == groupRatioOptionKey {
-			if err := renameFloatMapOption(&byKey, "group_ratio_setting.group_ratio", oldName, newName, &changedOptions); err != nil {
+			if err := renameFloatMapOption(&byKey, groupRatioConfigOptionKey, oldName, newName, &changedOptions); err != nil {
 				return err
 			}
 		}
@@ -208,12 +214,6 @@ func RenameGroup(request GroupRenameRequest) error {
 				return err
 			}
 		}
-		// The first equality uses the ability primary key. The exact comparison
-		// rejects case variants on case-insensitive MySQL installations.
-		if err := tx.Model(&Ability{}).Where(commonGroupCol+" = ?", oldName).
-			Where(groupRenameMatch(commonGroupCol), oldName).Update("group", newName).Error; err != nil {
-			return err
-		}
 		if err := updateGroupRenameReferences(tx, &SubscriptionPlan{}, planIDs, planColumns, oldName, newName); err != nil {
 			return err
 		}
@@ -247,6 +247,12 @@ func RenameGroup(request GroupRenameRequest) error {
 			if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Update("group", groups).Error; err != nil {
 				return err
 			}
+		}
+		// The first equality uses the ability primary key. The exact comparison
+		// rejects case variants on case-insensitive MySQL installations.
+		if err := tx.Model(&Ability{}).Where(commonGroupCol+" = ?", oldName).
+			Where(groupRenameMatch(commonGroupCol), oldName).Update("group", newName).Error; err != nil {
+			return err
 		}
 		// Re-read the candidates under primary-key locks. A user may have
 		// switched groups while the discovery query was running.
@@ -285,7 +291,18 @@ func RenameGroup(request GroupRenameRequest) error {
 			affectedTokenKeys = append(affectedTokenKeys, token.Key)
 		}
 
-		return nil
+		for name, target := range history {
+			if target == oldName {
+				history[name] = newName
+			}
+		}
+		delete(history, newName)
+		history[oldName] = newName
+		encodedHistory, err := common.Marshal(history)
+		if err != nil {
+			return err
+		}
+		return tx.Model(&Option{}).Where(&Option{Key: groupRenameHistoryOptionKey}).Update("value", string(encodedHistory)).Error
 	})
 	if err != nil {
 		return err
@@ -324,14 +341,14 @@ func RenameGroup(request GroupRenameRequest) error {
 	return nil
 }
 
-func findGroupRenameIDs(model any, columns []string, oldName string, ids *[]int) error {
+func findGroupRenameIDs(tx *gorm.DB, model any, columns []string, oldName string, ids *[]int) error {
 	conditions := make([]string, 0, len(columns))
 	values := make([]any, 0, len(columns))
 	for _, column := range columns {
 		conditions = append(conditions, groupRenameMatch(column))
 		values = append(values, oldName)
 	}
-	return DB.Model(model).Where(strings.Join(conditions, " OR "), values...).Pluck("id", ids).Error
+	return tx.Model(model).Where(strings.Join(conditions, " OR "), values...).Pluck("id", ids).Error
 }
 
 func updateGroupRenameReferences(tx *gorm.DB, model any, ids []int, columns []string, oldName, newName string) error {

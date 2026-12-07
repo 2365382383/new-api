@@ -210,7 +210,12 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 		common.ApiErrorT(c, "Custom reset cycle must be greater than 0 seconds")
 		return
 	}
-	err := model.DB.Create(&req.Plan).Error
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := model.CheckGroupReferences(tx, req.Plan.UpgradeGroup, req.Plan.DowngradeGroup, req.Plan.ApplicableGroup); err != nil {
+			return err
+		}
+		return tx.Create(&req.Plan).Error
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -293,6 +298,9 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 	}
 
 	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := model.CheckGroupReferences(tx, req.Plan.UpgradeGroup, req.Plan.DowngradeGroup, req.Plan.ApplicableGroup); err != nil {
+			return err
+		}
 		// update plan (allow zero values updates with map)
 		updateMap := map[string]any{
 			"title":                      req.Plan.Title,

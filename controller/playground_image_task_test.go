@@ -44,6 +44,7 @@ func setupPlaygroundImageControllerTestDB(t *testing.T) *gorm.DB {
 	model.LOG_DB = db
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	require.NoError(t, db.AutoMigrate(
+		&model.Option{},
 		&model.PlaygroundImageBatch{},
 		&model.PlaygroundImageTask{},
 	))

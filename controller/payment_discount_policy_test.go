@@ -86,7 +86,7 @@ func TestGetAmountDiscountGroupsReturnsOccupiedNamesWithoutCounts(t *testing.T) 
 }
 
 func TestUpdateAmountDiscountPolicyPersistsPolicyAndAllowsSelectedStaleGroup(t *testing.T) {
-	db := setupAmountDiscountPolicyControllerTest(t)
+	setupAmountDiscountPolicyControllerTest(t)
 	recorder := httptest.NewRecorder()
 	context, _ := gin.CreateTestContext(recorder)
 	context.Request = httptest.NewRequest(
@@ -107,11 +107,11 @@ func TestUpdateAmountDiscountPolicyPersistsPolicyAndAllowsSelectedStaleGroup(t *
 	assert.Equal(t, map[int]float64{200: 0.99, 500: 0.98}, policy.Discounts)
 	assert.Equal(t, []string{"friend", "legacy"}, policy.EligibleGroups)
 
-	var savedOptions []model.Option
-	require.NoError(t, db.Order("key ASC").Find(&savedOptions).Error)
+	savedOptions, err := model.AllOption()
+	require.NoError(t, err)
 	require.Len(t, savedOptions, 2)
-	assert.Equal(t, operation_setting.AmountDiscountOptionKey, savedOptions[0].Key)
-	assert.Equal(t, operation_setting.AmountDiscountEligibleGroupsOptionKey, savedOptions[1].Key)
+	assert.ElementsMatch(t, []string{operation_setting.AmountDiscountOptionKey, operation_setting.AmountDiscountEligibleGroupsOptionKey},
+		[]string{savedOptions[0].Key, savedOptions[1].Key})
 }
 
 func TestUpdateAmountDiscountPolicyRejectsUnoccupiedNewGroup(t *testing.T) {

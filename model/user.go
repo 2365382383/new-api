@@ -694,6 +694,9 @@ func (user *User) prepareForInsert(tx *gorm.DB) error {
 func BindEmailToUser(user *User, email string) error {
 	email = NormalizeEmail(email)
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := CheckGroupReferences(tx, user.Group); err != nil {
+			return err
+		}
 		return withNormalizedEmailLock(tx, email, func(tx *gorm.DB) error {
 			if err := ensureEmailAvailableWithTx(tx, email, user.Id); err != nil {
 				return err
@@ -776,6 +779,9 @@ func (user *User) FinishInsert(inviterId int) {
 // Registration quota and affiliate accounting are intentionally part of this
 // transaction; only UI initialization and log emission are post-commit.
 func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
+	if err := CheckGroupReferences(tx, user.Group); err != nil {
+		return err
+	}
 	return withNormalizedEmailLock(tx, user.Email, func(tx *gorm.DB) error {
 		if err := user.prepareForInsert(tx); err != nil {
 			return err
@@ -958,6 +964,9 @@ func (user *User) Update(updatePassword bool) error {
 }
 
 func (user *User) UpdateWithTx(tx *gorm.DB, updatePassword bool) error {
+	if err := CheckGroupReferences(tx, user.Group); err != nil {
+		return err
+	}
 	var err error
 	if updatePassword {
 		user.Password, err = common.HashAccountPassword(user.Password)
@@ -1023,6 +1032,9 @@ func (user *User) Edit(updatePassword bool) error {
 func (user *User) EditWithTx(tx *gorm.DB, updatePassword bool) error {
 	if user.SensitiveWordViolationCount < 0 {
 		return errors.New("敏感词违规次数不能为负数")
+	}
+	if err := CheckGroupReferences(tx, user.Group); err != nil {
+		return err
 	}
 	var err error
 	if updatePassword {

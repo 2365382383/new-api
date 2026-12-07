@@ -181,6 +181,9 @@ func CreatePlaygroundImageBatch(params CreatePlaygroundImageBatchParams) (*Playg
 	}
 
 	err = withPlaygroundImageTransaction(func(tx *gorm.DB) error {
+		if err := CheckGroupReferences(tx, batch.RequestGroup); err != nil {
+			return err
+		}
 		batch.ID = 0
 		if err := tx.Create(batch).Error; err != nil {
 			return err

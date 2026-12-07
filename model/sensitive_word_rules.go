@@ -350,6 +350,9 @@ func UpsertSensitiveWordRuleWithMode(id int64, name string, words []string, scop
 
 	var rule SensitiveWordRule
 	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := CheckGroupReferences(tx, groups...); err != nil {
+			return err
+		}
 		if id > 0 {
 			if err := tx.First(&rule, id).Error; err != nil {
 				return err

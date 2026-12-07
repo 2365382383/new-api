@@ -3,7 +3,9 @@ package model
 import (
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting"
@@ -27,6 +29,13 @@ func TestRenameGroupUpdatesLiveReferencesAndOptions(t *testing.T) {
 			if dialect == "sqlite" {
 				require.NoError(t, db.Exec("PRAGMA synchronous = OFF").Error)
 			}
+			var version string
+			query := "SELECT version()"
+			if dialect == "sqlite" {
+				query = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(query).Scan(&version).Error)
+			t.Log(version)
 			testRenameGroup(t, db)
 		})
 	}
@@ -120,7 +129,70 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 		{ID: 3, BatchID: "other", UserID: 1, ClientBatchID: "other-1", Mode: PlaygroundImageModeGenerate, RequestGroup: "OLD", RequestPayload: `{"group":"OLD"}`},
 	}).Error)
 
-	require.NoError(t, RenameGroup(GroupRenameRequest{OldName: "old", NewName: "renamed", ActorID: 41}))
+	// A second writer reaches the database after the rename has read every
+	// candidate ID. The row lock must order its validation after the rename.
+	renameScanned, proceed, writeStarted := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var paused, watchWrite atomic.Bool
+	releaseScan := true
+	defer func() {
+		if releaseScan {
+			close(proceed)
+		}
+	}()
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test_group_rename_pause", func(tx *gorm.DB) {
+		if tx.Statement.Table == "playground_image_batches" && paused.CompareAndSwap(false, true) {
+			watchWrite.Store(true)
+			close(renameScanned)
+			<-proceed
+		}
+	}))
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register("test_group_rename_write_started", func(tx *gorm.DB) {
+		// The second case also lets the test exercise the old implementation.
+		if !watchWrite.Load() {
+			return
+		}
+		var writing bool
+		switch row := tx.Statement.Dest.(type) {
+		case *Option:
+			writing = row.Key == groupRenameHistoryOptionKey
+		case *Token:
+			writing = row.Key == "concurrent-group-binding"
+		}
+		if writing && watchWrite.CompareAndSwap(true, false) {
+			close(writeStarted)
+		}
+	}))
+	renamed, inserted := make(chan error, 1), make(chan error, 1)
+	go func() { renamed <- RenameGroup(GroupRenameRequest{OldName: "old", NewName: "renamed", ActorID: 41}) }()
+	select {
+	case <-renameScanned:
+	case err := <-renamed:
+		t.Fatalf("rename exited before reading its candidate IDs: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("rename did not read its candidate IDs")
+	}
+	go func() { inserted <- (&Token{UserId: 1, Key: "concurrent-group-binding", Group: "old"}).Insert() }()
+	select {
+	case <-writeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("concurrent token write did not reach the database")
+	}
+	close(proceed)
+	releaseScan = false
+	require.NoError(t, <-renamed)
+	require.ErrorContains(t, <-inserted, "old → renamed")
+	require.NoError(t, db.Callback().Query().Remove("test_group_rename_pause"))
+	require.NoError(t, db.Callback().Create().Remove("test_group_rename_write_started"))
+
+	staleToken := Token{UserId: 1, Key: "stale-group-binding", Group: "auto", AutoGroups: `["old"]`}
+	require.ErrorContains(t, staleToken.Insert(), "old → renamed")
+	freshToken := Token{Id: 4, UserId: 1, Key: "fresh-group-binding", Group: "auto", AutoGroups: `["renamed"]`}
+	require.NoError(t, freshToken.Insert())
+	freshToken.AutoGroups = `["old"]`
+	require.ErrorContains(t, freshToken.Update(), "old → renamed")
+	require.ErrorContains(t, UpdateOption("AutoGroups", `["old","friend"]`), "old → renamed")
+	require.ErrorContains(t, (&Channel{Group: "old", Models: "model"}).Insert(), "old → renamed")
+	require.NoError(t, (&Channel{Id: 1, Group: "old,friend", Models: "model", Status: common.ChannelStatusEnabled}).UpdateAbilities(nil))
 
 	var token Token
 	require.NoError(t, db.First(&token, 1).Error)
@@ -129,9 +201,9 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	var user User
 	require.NoError(t, db.First(&user, 1).Error)
 	require.Equal(t, "renamed", user.Group)
-	var ability Ability
-	require.NoError(t, db.First(&ability).Error)
-	require.Equal(t, "renamed", ability.Group)
+	var abilityGroups []string
+	require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", 1).Pluck(commonGroupCol, &abilityGroups).Error)
+	require.ElementsMatch(t, []string{"renamed", "friend"}, abilityGroups)
 	var channel Channel
 	require.NoError(t, db.First(&channel, 1).Error)
 	require.Equal(t, "renamed,friend", channel.Group)
