@@ -120,6 +120,7 @@ func TestCanvasGenerationIdempotencyAndArchive(t *testing.T) {
 		body, err := storage.Bytes()
 		require.NoError(t, err)
 		assert.NotContains(t, string(body), "group")
+		assert.JSONEq(t, `{"model":"example","input":"中文"}`, string(body))
 		assert.Empty(t, c.GetHeader("X-Canvas-Request-ID"))
 		c.Header("Content-Type", "text/event-stream")
 		_, err = c.Writer.WriteString("data: {\"text\":\"中文🙂\"}\n\n")
@@ -142,6 +143,7 @@ func TestCanvasGenerationIdempotencyAndArchive(t *testing.T) {
 	require.NotEmpty(t, runID)
 	second := perform(`{"model":"example","input":"changed"}`)
 	assert.Equal(t, http.StatusConflict, second.Code)
+	assert.Equal(t, runID, second.Header().Get("X-Canvas-Run-ID"))
 	assert.Equal(t, 1, submissions, "retry cannot generate/charge again")
 	var run model.CanvasGenerationRun
 	require.NoError(t, model.DB.Where("user_id = ? AND run_id = ?", 1, runID).First(&run).Error)

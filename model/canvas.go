@@ -78,7 +78,6 @@ type CanvasGenerationRun struct {
 	UserID          int    `json:"-" gorm:"uniqueIndex:idx_canvas_run_request;index:idx_canvas_run_recent,priority:1"`
 	RunID           string `json:"run_id" gorm:"type:varchar(64);uniqueIndex"`
 	ClientRequestID string `json:"client_request_id" gorm:"type:varchar(64);uniqueIndex:idx_canvas_run_request"`
-	RequestHash     string `json:"-" gorm:"type:varchar(64)"`
 	Operation       string `json:"operation" gorm:"type:varchar(64)"`
 	Model           string `json:"model" gorm:"type:varchar(256)"`
 	GroupName       string `json:"group" gorm:"type:varchar(128)"`

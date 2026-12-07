@@ -3,7 +3,6 @@ package controller
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
 	"fmt"
 	"io"
 	"net/http"
@@ -135,16 +134,8 @@ func CanvasGeneration() gin.HandlerFunc {
 			c.Abort()
 			return
 		}
-		hash := sha256.New()
-		_, _ = fmt.Fprintf(hash, "%s\n%s\n", c.Request.URL.Path, c.GetString("canvas_group"))
-		if _, err = io.Copy(hash, storage); err != nil {
-			canvasError(c, err)
-			c.Abort()
-			return
-		}
-		_, _ = storage.Seek(0, io.SeekStart)
 		c.Request.Body = io.NopCloser(storage)
-		run := model.CanvasGenerationRun{UserID: c.GetInt("id"), RunID: common.GetUUID(), ClientRequestID: requestID, RequestHash: fmt.Sprintf("%x", hash.Sum(nil)), Operation: c.Request.URL.Path, Model: c.GetString("canvas_model"), GroupName: c.GetString("canvas_group"), Status: "running", ArchiveStatus: "pending"}
+		run := model.CanvasGenerationRun{UserID: c.GetInt("id"), RunID: common.GetUUID(), ClientRequestID: requestID, Operation: c.Request.URL.Path, Model: c.GetString("canvas_model"), GroupName: c.GetString("canvas_group"), Status: "running", ArchiveStatus: "pending"}
 		result := model.DB.Clauses(clause.OnConflict{DoNothing: true}).Create(&run)
 		if result.Error != nil {
 			canvasError(c, result.Error)
