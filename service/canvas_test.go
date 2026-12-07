@@ -109,19 +109,24 @@ func TestCanvasCatalogDoesNotInferVideoFromChannelRoutes(t *testing.T) {
 }
 
 func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) {
-	previousGroups := setting.UserUsableGroups2JSONString()
+	previousGroups, previousPublic := setting.GroupAccessSnapshotJSON()
 	previousTypes, previousAssignments := ratio_setting.GroupTypeOptions2JSONString()
+	previousRatios := ratio_setting.GroupRatio2JSONString()
+	previousAuto := setting.AutoGroups2JsonString()
 	t.Cleanup(func() {
-		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups))
+		require.NoError(t, setting.UpdateGroupAccessSnapshot(previousGroups, previousPublic))
 		require.NoError(t, ratio_setting.UpdateGroupTypeOptionsByJSONString(previousTypes, previousAssignments))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousRatios))
+		require.NoError(t, setting.UpdateAutoGroupsByJsonString(previousAuto))
 	})
-	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default","image-group":"Image","video-group":"Video","audio-group":"Audio","untyped-image":"Untyped"}`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"auto":"Auto","default":"Default","image-group":"Image","video-group":"Video","audio-group":"Audio","untyped-image":"Untyped"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"auto":1,"default":1,"image-group":1,"video-group":1,"audio-group":1,"untyped-image":1}`))
+	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["image-group","video-group","audio-group","untyped-image"]`))
 	require.NoError(t, ratio_setting.UpdateGroupTypeOptionsByJSONString(
 		`{"image-type":{"name":"图片","order":1},"video-type":{"name":"视频","order":2},"audio-type":{"name":"音频","order":3}}`,
 		`{"image-group":"image-type","video-group":"video-type","audio-group":"audio-type"}`,
 	))
 
-	truncate(t)
 	model.InitColumnNamesForTest()
 	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}))
 	t.Cleanup(func() {
@@ -178,6 +183,30 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	assert.Contains(t, options, CanvasModelOption{Name: "audio-without-endpoint-metadata", Group: "audio-group", Capability: "audio"})
 	assert.Contains(t, options, CanvasModelOption{Name: "image-with-endpoint-metadata", Group: "untyped-image", Capability: "text"})
 	assert.NotContains(t, options, CanvasModelOption{Name: "image-with-endpoint-metadata", Group: "untyped-image", Capability: "image"})
+
+	assert.Contains(t, options, CanvasModelOption{Name: "image-with-endpoint-metadata", Group: "auto", Capability: "text"})
+	for _, option := range options {
+		if option.Group == "auto" {
+			assert.Equal(t, "text", option.Capability)
+		}
+	}
+	textAllowed, err := CanvasModelAvailable("default", "auto", "image-with-endpoint-metadata", "text")
+	require.NoError(t, err)
+	assert.True(t, textAllowed)
+	for _, capability := range []string{"image", "video", "audio"} {
+		name := capability + "-without-endpoint-metadata"
+		autoAllowed, err := CanvasModelAvailable("default", "auto", name, capability)
+		require.NoError(t, err)
+		assert.False(t, autoAllowed, "%s must use an explicit group in Canvas", capability)
+		explicitAllowed, err := CanvasModelAvailable("default", capability+"-group", name, capability)
+		require.NoError(t, err)
+		assert.True(t, explicitAllowed)
+	}
+
+	playgroundGroups, err := GetUserImageModelGroups("default")
+	require.NoError(t, err)
+	require.Len(t, playgroundGroups, 2)
+	assert.Equal(t, "auto", playgroundGroups[0].Value)
 }
 
 func slicesValue(options []CanvasModelOption, name, group, capability string) (CanvasModelOption, bool) {

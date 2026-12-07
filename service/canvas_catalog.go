@@ -73,9 +73,16 @@ func canvasVideoAdapter(ability model.AbilityWithChannel, generation *jsplugin.R
 	return "openai"
 }
 
+func canvasGroupAllowsCapability(group, capability string) bool {
+	return group != "auto" || capability == "text"
+}
+
 // CanvasModelAvailable checks the requested model within an already authorized
 // group, without resolving metadata for the whole catalog.
 func CanvasModelAvailable(userGroup, group, modelName, capability string) (bool, error) {
+	if !canvasGroupAllowsCapability(group, capability) {
+		return false, nil
+	}
 	groups := []string{group}
 	if group == "auto" {
 		groups = GetUserAutoGroup(userGroup)
@@ -87,10 +94,14 @@ func CanvasModelAvailable(userGroup, group, modelName, capability string) (bool,
 	return model.HasEnabledAbilityWithChannel(modelName, groups)
 }
 
-// Canvas capabilities follow the configured media group types. A group mapped
-// to 图片, 视频, or 音频 is assigned that capability for every enabled model;
-// every other group is a text group. Endpoint metadata is not consulted.
+// CanvasModelCatalog exposes Auto only for text.
 func CanvasModelCatalog(userGroup string) ([]CanvasModelOption, error) {
+	return buildGroupModelCatalog(userGroup, false)
+}
+
+// A group mapped to 图片, 视频, or 音频 assigns that capability to every
+// enabled model. Other groups are text groups.
+func buildGroupModelCatalog(userGroup string, allowAutoMedia bool) ([]CanvasModelOption, error) {
 	options := []CanvasModelOption{}
 	groups := GetUserUsableGroups(userGroup)
 	groupNames := make([]string, 0, len(groups))
@@ -138,6 +149,9 @@ func CanvasModelCatalog(userGroup string) ([]CanvasModelOption, error) {
 				continue
 			}
 			capability := canvasMediaCapabilityForGroup(ability.Group, groupTypeDefinitions, groupTypeAssignments)
+			if !allowAutoMedia && !canvasGroupAllowsCapability(group, capability) {
+				continue
+			}
 			if capability == "image" {
 				imageKey := group + "\x00" + ability.Model
 				channelCapability, err := model.ImageCapabilityForModel(metadataByName[ability.Model], ability.ChannelType)

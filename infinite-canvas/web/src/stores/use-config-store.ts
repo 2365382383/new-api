@@ -445,6 +445,8 @@ export function resolveModelRequestConfig(config: AiConfig, value: string) {
     };
 }
 
+export const resolveVideoTaskRequestConfig = resolveModelRequestConfig;
+
 function normalizeChannels(config: AiConfig) {
     const persistedChannels = Array.isArray(config.channels) ? config.channels : [];
     const channels = persistedChannels.map((channel, index) =>

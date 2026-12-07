@@ -6,11 +6,10 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 )
 
-// GetUserImageModelGroups builds Playground image options from the same
-// group-type-driven model catalog used by the embedded canvas.
+// GetUserImageModelGroups builds Playground image options, including Auto.
 func GetUserImageModelGroups(userGroup string) ([]dto.UserImageGroupOption, error) {
 	usableGroups := GetUserUsableGroups(userGroup)
-	catalog, err := CanvasModelCatalog(userGroup)
+	catalog, err := buildGroupModelCatalog(userGroup, true)
 	if err != nil {
 		return nil, err
 	}

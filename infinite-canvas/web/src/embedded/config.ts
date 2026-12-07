@@ -96,6 +96,13 @@ export async function initializeConfig(): Promise<Bootstrap> {
         ].includes(key)
       )
         throw new Error("Canvas credentials are managed by new-api");
+      if (
+        (key === "model" || key.endsWith("Model")) &&
+        typeof value === "string" &&
+        value &&
+        !useConfigStore.getState().config.models.includes(value)
+      )
+        return;
       update(key, value);
     },
     openConfigDialog: () =>
@@ -190,6 +197,18 @@ export function resolveModelRequestConfig(config: AiConfig, value: string): Sess
     apiKey: "",
     apiFormat: "openai",
     canvasGroup: channelGroups.get(group),
+  };
+}
+
+// The Canvas gateway retrieves an existing video by its owner and task ID.
+export function resolveVideoTaskRequestConfig(config: AiConfig, value: string): SessionConfig {
+  return {
+    ...config,
+    model: modelOptionName(value),
+    baseUrl: "",
+    apiKey: "",
+    apiFormat: "openai",
+    canvasGroup: "",
   };
 }
 
