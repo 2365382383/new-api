@@ -2,11 +2,14 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/go-redis/redis/v8"
+	"gorm.io/gorm"
 )
 
 func (token Token) cacheMAC() (string, error) {
@@ -52,6 +55,15 @@ func tokenCacheTTLSeconds() int {
 // While the fence exists readers simply serve the database without caching.
 const tokenCacheFenceSeconds = 10
 
+type tokenCacheWriteMode string
+
+const (
+	tokenCacheFill            tokenCacheWriteMode = "fill"
+	tokenCacheRepair          tokenCacheWriteMode = "repair"
+	tokenCacheRefreshGroups   tokenCacheWriteMode = "refresh_groups"
+	tokenCacheRefreshConflict                     = 3
+)
+
 // invalidateTokenCacheForMutation is called before a token metadata mutation
 // writes to the database: it raises the fence and drops the cached hash so no
 // reader can act on (or re-publish) the pre-mutation state.
@@ -75,10 +87,6 @@ func cacheInitToken(token Token) (int, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
-	allowIps := ""
-	if token.AllowIps != nil {
-		allowIps = *token.AllowIps
-	}
 	cacheKey := getTokenCacheKey(token.Key)
 	var existing Token
 	readErr := common.RedisHGetObj(cacheKey, &existing)
@@ -88,18 +96,72 @@ func cacheInitToken(token Token) (int, error) {
 	}
 	existing.Key = token.Key
 	existingMAC, macErr := existing.cacheMAC()
-	repair := readErr != nil || macErr != nil || !validAuthCacheMAC(existingMAC, existing.CacheMAC, existing.CacheExpiresAt)
+	mode := tokenCacheFill
+	if readErr != nil || macErr != nil || !validAuthCacheMAC(existingMAC, existing.CacheMAC, existing.CacheExpiresAt) {
+		mode = tokenCacheRepair
+	}
+	return writeTokenCache(token, mode, existing.CacheMAC)
+}
+
+// Read the cache stamp before reading the committed row. Retrying a changed
+// stamp keeps overlapping refreshes from publishing older token metadata.
+func refreshTokenGroupCache(tokenID int, key string) error {
+	if !common.RedisEnabled || key == "" {
+		return nil
+	}
+	cacheKey := getTokenCacheKey(key)
+	for range 3 {
+		previousMAC, err := common.RDB.HGet(context.Background(), cacheKey, "CacheMAC").Result()
+		if err != nil && !errors.Is(err, redis.Nil) {
+			return err
+		}
+		token, err := GetTokenById(tokenID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if token.Key != key {
+			return errors.New("token key changed during group cache refresh")
+		}
+		result, err := writeTokenCache(*token, tokenCacheRefreshGroups, previousMAC)
+		if err != nil || result != tokenCacheRefreshConflict {
+			return err
+		}
+	}
+	return errors.New("token metadata changed repeatedly during group cache refresh")
+}
+
+func writeTokenCache(token Token, mode tokenCacheWriteMode, previousMAC string) (int, error) {
+	allowIps := ""
+	if token.AllowIps != nil {
+		allowIps = *token.AllowIps
+	}
 	token.CacheExpiresAt = time.Now().Add(time.Duration(tokenCacheTTLSeconds()) * time.Second).UnixMilli()
 	mac, err := token.cacheMAC()
 	if err != nil {
 		return 0, err
 	}
 	const script = `
-if redis.call('EXISTS', KEYS[2]) == 1 then
-  return 0
-end
+local fence = redis.call('GET', KEYS[2])
 local exists = redis.call('EXISTS', KEYS[1])
-if exists == 1 and (ARGV[21] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[22]) then
+local refreshGroups = ARGV[21] == 'refresh_groups'
+if refreshGroups then
+  if fence and fence ~= 'group_rename' then
+    return 0
+  end
+  if exists == 1 and (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[22] then
+    return 3
+  end
+  -- Prevent a pre-rename database snapshot from filling a cold cache.
+  redis.call('SET', KEYS[2], 'group_rename', 'EX', ARGV[23])
+  if exists == 0 or redis.call('HGET', KEYS[1], 'Id') ~= ARGV[1] then
+    return 0
+  end
+elseif fence then
+  return 0
+elseif exists == 1 and (ARGV[21] ~= 'repair' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[22]) then
   redis.call('EXPIRE', KEYS[1], ARGV[18])
   return 2
 end
@@ -111,9 +173,11 @@ redis.call('HSET', KEYS[1],
   'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
   'AutoGroups', ARGV[14], 'AllowUserQuotaQuery', ARGV[17],
   'CacheExpiresAt', ARGV[19], 'CacheMAC', ARGV[20])
-for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[15]}, {'UsedQuota', ARGV[16]}}) do
-  if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
-    redis.call('HSET', KEYS[1], counter[1], counter[2])
+if not refreshGroups then
+  for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[15]}, {'UsedQuota', ARGV[16]}}) do
+    if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
+      redis.call('HSET', KEYS[1], counter[1], counter[2])
+    end
   end
 end
 redis.call('EXPIRE', KEYS[1], ARGV[18])
@@ -123,7 +187,7 @@ end
 return 1`
 
 	return common.RDB.Eval(context.Background(), script, []string{
-		cacheKey, getTokenCacheFenceKey(token.Key),
+		getTokenCacheKey(token.Key), getTokenCacheFenceKey(token.Key),
 	},
 		token.Id, token.UserId, token.Status, token.Name,
 		token.CreatedTime, token.AccessedTime, token.ExpiredTime,
@@ -132,7 +196,7 @@ return 1`
 		token.AutoGroups, token.RemainQuota, token.UsedQuota,
 		strconv.FormatBool(token.AllowUserQuotaQuery),
 		tokenCacheTTLSeconds(),
-		token.CacheExpiresAt, mac, strconv.FormatBool(repair), existing.CacheMAC,
+		token.CacheExpiresAt, mac, string(mode), previousMAC, tokenCacheFenceSeconds,
 	).Int()
 }
 

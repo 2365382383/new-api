@@ -18,12 +18,16 @@ import (
 )
 
 func TestRenameGroupUpdatesLiveReferencesAndOptions(t *testing.T) {
+	server := useUserCacheMiniRedis(t)
+	common.SyncFrequency = 60
+	t.Setenv("BILLING_REDIS_FAST_PATH", "true")
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
 			dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
 			if dialect != "sqlite" && dsn == "" {
 				t.Skip("database DSN not configured")
 			}
+			server.FlushAll()
 			db := openSensitiveWordMatrixDB(t, dialect, dsn)
 			withSensitiveWordMatrixDB(t, db, common.DatabaseType(dialect))
 			if dialect == "sqlite" {
@@ -43,7 +47,7 @@ func TestRenameGroupUpdatesLiveReferencesAndOptions(t *testing.T) {
 
 func testRenameGroup(t *testing.T, db *gorm.DB) {
 	t.Helper()
-	previousRedis, previousMemory := common.RedisEnabled, common.MemoryCacheEnabled
+	previousMemory := common.MemoryCacheEnabled
 	previousOptions := common.OptionMap
 	previousDescriptions, previousPublic := setting.GroupAccessSnapshotJSON()
 	setting.ModelRequestRateLimitMutex.Lock()
@@ -64,11 +68,9 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 		}
 		return nil
 	}))
-	common.RedisEnabled = false
 	common.MemoryCacheEnabled = false
 	common.OptionMap = map[string]string{}
 	t.Cleanup(func() {
-		common.RedisEnabled = previousRedis
 		common.MemoryCacheEnabled = previousMemory
 		require.NoError(t, updateOptionMapBatch(previousRuntime))
 		setting.ModelRequestRateLimitMutex.Lock()
@@ -100,12 +102,15 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 		{Key: operation_setting.AmountDiscountEligibleGroupsOptionKey, Value: `[" old ","friend","renamed"]`},
 		{Key: request_plugin_setting.InstancesOption, Value: `[{"id":"scoped","groups":["old","renamed","friend"],"config":{"group":"old"}},{"id":"global","global":true}]`},
 	}).Error)
-	require.NoError(t, db.Create(&User{Id: 1, Username: "user", Group: "old"}).Error)
+	require.NoError(t, db.Create(&User{Id: 1, Username: "user", Group: "old", Quota: 1000}).Error)
 	require.NoError(t, db.Create(&SubscriptionPlan{Id: 1, Title: "plan", UpgradeGroup: "old", ApplicableGroup: "old"}).Error)
 	require.NoError(t, db.Create(&UserSubscription{Id: 1, UserId: 1, PlanId: 1, UpgradeGroup: "old", PrevUserGroup: "old", ApplicableGroup: "old"}).Error)
-	require.NoError(t, db.Create(&Token{Id: 1, UserId: 1, Key: "sk-group-rename", Group: "old", AutoGroups: `["old","friend"]`}).Error)
+	const tokenKey = "sk-group-rename"
+	require.NoError(t, db.Create(&Token{Id: 1, UserId: 1, Key: tokenKey, Group: "old", RemainQuota: 500, AutoGroups: `["old","friend"]`}).Error)
 	require.NoError(t, db.Create(&Token{Id: 2, UserId: 1, Key: "unrelated-case", Group: "OLD"}).Error)
 	require.NoError(t, db.Create(&Token{Id: 3, UserId: 1, Key: "changes-during-rename", Group: "old"}).Error)
+	coldToken := Token{Id: 5, UserId: 1, Key: "cold-group-rename", Group: "old", RemainQuota: 500}
+	require.NoError(t, db.Create(&coldToken).Error)
 	// Reproduce an edit committed after the old implementation's token snapshot.
 	require.NoError(t, db.Callback().Update().Before("gorm:update").Register("test_group_rename_token_move", func(tx *gorm.DB) {
 		if tx.Statement.Table == "options" {
@@ -128,6 +133,24 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 		{ID: 2, BatchID: "edit", UserID: 1, ClientBatchID: "edit-1", Mode: PlaygroundImageModeEdit, RequestGroup: "old", RequestPayload: `{"fields":{"group":["old"],"prompt":["old"]}}`},
 		{ID: 3, BatchID: "other", UserID: 1, ClientBatchID: "other-1", Mode: PlaygroundImageModeGenerate, RequestGroup: "OLD", RequestPayload: `{"group":"OLD"}`},
 	}).Error)
+
+	previousBatchEnabled, previousBatchStores := common.BatchUpdateEnabled, batchUpdateStores
+	common.BatchUpdateEnabled = true
+	batchUpdateStores = make([]map[int]int64, BatchUpdateTypeCount)
+	for i := range batchUpdateStores {
+		batchUpdateStores[i] = make(map[int]int64)
+	}
+	t.Cleanup(func() {
+		common.BatchUpdateEnabled, batchUpdateStores = previousBatchEnabled, previousBatchStores
+	})
+	reserved, reserveErr := TryReserveUserQuota(1, 100)
+	require.NoError(t, reserveErr)
+	require.True(t, reserved)
+	reserved, reserveErr = TryReserveTokenQuota(1, tokenKey, 100, false)
+	require.NoError(t, reserveErr)
+	require.True(t, reserved)
+	UpdateUserUsedQuotaAndRequestCount(1, 100)
+	UpdateChannelUsedQuota(1, 100)
 
 	// A second writer reaches the database after the rename has read every
 	// candidate ID. The row lock must order its validation after the rename.
@@ -171,6 +194,15 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("rename did not read its candidate IDs")
 	}
+	// A request can still reserve quota while the rename is in progress.
+	reserved, reserveErr = TryReserveUserQuota(1, 50)
+	require.NoError(t, reserveErr)
+	require.True(t, reserved)
+	reserved, reserveErr = TryReserveTokenQuota(1, tokenKey, 50, false)
+	require.NoError(t, reserveErr)
+	require.True(t, reserved)
+	UpdateUserUsedQuotaAndRequestCount(1, 50)
+	UpdateChannelUsedQuota(1, 50)
 	go func() { inserted <- (&Token{UserId: 1, Key: "concurrent-group-binding", Group: "old"}).Insert() }()
 	select {
 	case <-writeStarted:
@@ -201,12 +233,50 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	var user User
 	require.NoError(t, db.First(&user, 1).Error)
 	require.Equal(t, "renamed", user.Group)
+	require.EqualValues(t, 1000, user.Quota, "the original database balance is still waiting for the batch update")
+	require.EqualValues(t, 500, token.RemainQuota)
+	cachedUser, cacheErr := GetUserCache(user.Id)
+	require.NoError(t, cacheErr)
+	require.Equal(t, "renamed", cachedUser.Group)
+	require.EqualValues(t, 850, cachedUser.Quota)
+	cachedToken, cacheErr := ValidateUserToken(tokenKey)
+	require.NoError(t, cacheErr)
+	require.Equal(t, "renamed", cachedToken.Group)
+	require.JSONEq(t, `["renamed","friend"]`, cachedToken.AutoGroups)
+	require.EqualValues(t, 350, cachedToken.RemainQuota)
+	require.EqualValues(t, 150, cachedToken.UsedQuota)
+
+	_, cacheErr = cacheInitToken(coldToken)
+	require.NoError(t, cacheErr)
+	reloaded, cacheErr := ValidateUserToken(coldToken.Key)
+	require.NoError(t, cacheErr)
+	require.Equal(t, "renamed", reloaded.Group, "a delayed read must not repopulate the old group")
+
+	for _, phase := range []string{"before batch persistence", "after batch persistence"} {
+		reserved, reserveErr = TryReserveUserQuota(user.Id, 900)
+		require.NoError(t, reserveErr)
+		require.False(t, reserved, phase)
+		reserved, reserveErr = TryReserveTokenQuota(token.Id, tokenKey, 400, false)
+		require.NoError(t, reserveErr)
+		require.False(t, reserved, phase)
+		if phase == "before batch persistence" {
+			batchUpdate()
+		}
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	require.EqualValues(t, 850, user.Quota)
+	require.EqualValues(t, 150, user.UsedQuota)
+	require.EqualValues(t, 2, user.RequestCount)
+	require.NoError(t, db.First(&token, token.Id).Error)
+	require.EqualValues(t, 350, token.RemainQuota)
+	require.EqualValues(t, 150, token.UsedQuota)
 	var abilityGroups []string
 	require.NoError(t, db.Model(&Ability{}).Where("channel_id = ?", 1).Pluck(commonGroupCol, &abilityGroups).Error)
 	require.ElementsMatch(t, []string{"renamed", "friend"}, abilityGroups)
 	var channel Channel
 	require.NoError(t, db.First(&channel, 1).Error)
 	require.Equal(t, "renamed,friend", channel.Group)
+	require.EqualValues(t, 150, channel.UsedQuota)
 	var unrelatedChannel Channel
 	require.NoError(t, db.First(&unrelatedChannel, 2).Error)
 	require.Equal(t, "cold,OLDER", unrelatedChannel.Group)
@@ -253,6 +323,14 @@ func testRenameGroup(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.First(&afterSecondRename, 1).Error)
 	require.Equal(t, "renamed", afterSecondRename.Group)
 	require.JSONEq(t, `["renamed","friend-new"]`, afterSecondRename.AutoGroups)
+	cachedToken, cacheErr = ValidateUserToken(tokenKey)
+	require.NoError(t, cacheErr)
+	require.JSONEq(t, `["renamed","friend-new"]`, cachedToken.AutoGroups)
+	require.EqualValues(t, 350, cachedToken.RemainQuota)
+	afterSecondRename.Status = common.TokenStatusDisabled
+	require.NoError(t, afterSecondRename.SelectUpdate())
+	_, cacheErr = ValidateUserToken(tokenKey)
+	require.ErrorIs(t, cacheErr, ErrTokenInvalid)
 
 	values := map[string]string{}
 	var options []Option

@@ -45,8 +45,12 @@ func RenameGroup(request GroupRenameRequest) error {
 	groupRenameMutex <- struct{}{}
 	defer func() { <-groupRenameMutex }()
 
+	type tokenIdentity struct {
+		id  int
+		key string
+	}
 	var changedOptions []groupRenameOption
-	var affectedTokenKeys []string
+	var affectedTokens []tokenIdentity
 	var sensitiveRulesChanged bool
 	var userIDs, planIDs []int
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -58,7 +62,7 @@ func RenameGroup(request GroupRenameRequest) error {
 		// Group reference writers use the same database lock. Discover IDs with
 		// ordinary reads so MySQL never takes a range lock on unrelated rows.
 		var tokens []Token
-		if err := tx.Select("id", "key", "group", "auto_groups").
+		if err := tx.Select("id", "group", "auto_groups").
 			Where(groupRenameMatch(commonGroupCol)+" OR auto_groups <> ''", oldName).
 			Find(&tokens).Error; err != nil {
 			return err
@@ -76,9 +80,6 @@ func RenameGroup(request GroupRenameRequest) error {
 				continue
 			}
 			tokenIDs = append(tokenIDs, token.Id)
-			if err := invalidateTokenCacheForMutation(token.Key); err != nil {
-				return fmt.Errorf("invalidate token cache: %w", err)
-			}
 		}
 
 		var subscriptionIDs, channelIDs []int
@@ -288,7 +289,7 @@ func RenameGroup(request GroupRenameRequest) error {
 			if err := tx.Model(&token).Updates(updates).Error; err != nil {
 				return err
 			}
-			affectedTokenKeys = append(affectedTokenKeys, token.Key)
+			affectedTokens = append(affectedTokens, tokenIdentity{id: token.Id, key: token.Key})
 		}
 
 		for name, target := range history {
@@ -319,11 +320,16 @@ func RenameGroup(request GroupRenameRequest) error {
 		invalidateSensitiveWordRuntime()
 	}
 	refreshErr = errors.Join(refreshErr, updateOptionMapBatch(entries))
-	for _, key := range affectedTokenKeys {
-		refreshErr = errors.Join(refreshErr, invalidateTokenCacheForMutation(key))
+	// Redis can hold deductions that the batch updater has yet to persist.
+	for _, token := range affectedTokens {
+		if err := refreshTokenGroupCache(token.id, token.key); err != nil {
+			refreshErr = errors.Join(refreshErr, fmt.Errorf("refresh group cache for token %d: %w", token.id, err))
+		}
 	}
 	for _, userID := range userIDs {
-		refreshErr = errors.Join(refreshErr, invalidateUserCache(userID))
+		if err := RefreshUserGroupCache(userID); err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			refreshErr = errors.Join(refreshErr, fmt.Errorf("refresh group cache for user %d: %w", userID, err))
+		}
 	}
 	if len(planIDs) > 0 {
 		refreshErr = errors.Join(refreshErr, PurgeSubscriptionPlanCache())
