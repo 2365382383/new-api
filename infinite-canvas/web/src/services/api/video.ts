@@ -46,11 +46,7 @@ export async function requestVideoGeneration(config: AiConfig, prompt: string, r
 }
 
 export async function waitForVideoGenerationTask(config: AiConfig, task: VideoGenerationTask, options?: RequestOptions): Promise<VideoGenerationResult> {
-    return waitForTerminalVideoTask(
-        () => pollVideoGenerationTask(config, task, options),
-        () => delay(2500, options?.signal),
-        options?.signal,
-    );
+    return waitForTerminalVideoTask(() => pollVideoGenerationTask(config, task, options), options?.signal);
 }
 
 export function isVideoTaskFailed(error: unknown) {
@@ -373,22 +369,4 @@ async function assertVideoBlob(blob: Blob) {
 
 function isPublicMediaUrl(value: string) {
     return /^https?:\/\//i.test(value || "");
-}
-
-function delay(ms: number, signal?: AbortSignal) {
-    return new Promise<void>((resolve, reject) => {
-        if (signal?.aborted) {
-            reject(new DOMException("Aborted", "AbortError"));
-            return;
-        }
-        const timer = setTimeout(resolve, ms);
-        signal?.addEventListener(
-            "abort",
-            () => {
-                clearTimeout(timer);
-                reject(new DOMException("Aborted", "AbortError"));
-            },
-            { once: true },
-        );
-    });
 }
