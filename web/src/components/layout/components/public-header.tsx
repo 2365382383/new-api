@@ -60,6 +60,7 @@ export interface PublicHeaderProps {
   showAuthButtons?: boolean
   showNotifications?: boolean
   className?: string
+  fullWidth?: boolean
 }
 
 export function PublicHeader(props: PublicHeaderProps) {
@@ -98,6 +99,9 @@ export function PublicHeader(props: PublicHeaderProps) {
   const isAuthenticated = !!user
   const displaySiteName = customSiteName || systemName
   const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
+  const expandedHeaderClass = props.fullWidth
+    ? 'w-full px-2 pt-0 sm:px-4 lg:px-6 2xl:px-10'
+    : 'max-w-7xl px-4 pt-0 md:px-6'
 
   let logoContent: ReactNode = (
     <HeaderLogo
@@ -203,7 +207,7 @@ export function PublicHeader(props: PublicHeaderProps) {
         <div
           className={cn(
             'pointer-events-auto mx-auto transition-all duration-700 ease-[cubic-bezier(0.16,1,0.3,1)]',
-            scrolled ? 'max-w-[52rem] px-3 pt-3' : 'max-w-7xl px-4 pt-0 md:px-6'
+            scrolled ? 'max-w-[52rem] px-3 pt-3' : expandedHeaderClass
           )}
         >
           <nav

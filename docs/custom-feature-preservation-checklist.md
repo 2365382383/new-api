@@ -835,9 +835,20 @@
 - 验证入口：`model/group_rename_test.go`、`web/src/features/system-settings/models/__tests__/group-settings.test.tsx`、
   `web/src/features/system-settings/models/__tests__/group-pricing-decimals.test.tsx`。
 
+### P-47 商店、易支付与人工交付
+
+- 必须保留：公开商店支持登录与游客下单。游客订单通过订单号与随机查单码授权，主库只保存查单码摘要。
+  登录或注册的站内回跳保留所选商品，后台商品与订单接口需要管理员会话。
+- 必须保留：商品类型和前台分类分别配置。结算使用订单中的价格和规格快照；商店订单独立于钱包充值。
+  易支付通知验签并核对商户、单号、方式与金额后进行幂等结算。过期收到的付款进入人工核对。
+- 必须保留：有限库存的有效订单暂占一件，确认付款原子扣减。订单付款与交付状态分开管理。
+  只有对应买家、持有查单码的游客或授权管理员才能查看订单详情。
+- 当前位置：`model/shop*.go`、`controller/shop*.go`、`router/shop.go`、`web/src/features/shop/`。
+- 验证入口：`router/shop_test.go` 和 `web/src/features/shop/__tests__/preview.test.tsx`。
+
 ## 5. 当前审查状态
 
-- 当前保护项数量：38。
+- 当前保护项数量：39。
 - 当前条目中的路径、配置、验证入口和行为描述是唯一维护对象。
 - P-01 的 GitHub Actions、P-05 的 390px/768px/桌面响应式 smoke、P-39 的 Canvas 真实浏览器验收由用户或发布流程执行。
 - 任何后续维护只更新当前功能状态，不追加提交历史或变更时间线。

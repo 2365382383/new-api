@@ -33,6 +33,8 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/home_page_content",
 	"GET /api/ratio_config",
 	"GET /api/user/groups",
+	"GET /api/shop/catalog",
+	"POST /api/shop/lookup",
 	// Signed image content validates its short-lived signature in the handler.
 	"GET /api/playground/image-tasks/:id/content",
 
@@ -58,6 +60,8 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/user/auth/logout",
 
 	// Payment callbacks.
+	"GET /api/shop/epay/notify",
+	"POST /api/shop/epay/notify",
 	"POST /api/stripe/webhook",
 	"POST /api/creem/webhook",
 	"POST /api/waffo/webhook",

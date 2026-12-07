@@ -32,6 +32,7 @@ import {
   Radio,
   ServerCog,
   Settings,
+  ShoppingBag,
   ShieldCheck,
   Ticket,
   User,
@@ -163,6 +164,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Subscriptions'),
             url: '/subscriptions',
             icon: CreditCard,
+          },
+          {
+            title: t('Shop Management'),
+            url: '/shop-admin',
+            icon: ShoppingBag,
+            requiredRole: ROLE.ADMIN,
           },
           {
             title: t('System Info'),
