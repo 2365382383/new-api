@@ -119,7 +119,7 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 
 	migrate := func() error {
 		return db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.UserAccessToken{}, &model.AuditLog{},
-			&model.ShopProduct{}, &model.ShopVariant{}, &model.ShopOrder{})
+			&model.ShopProduct{}, &model.ShopVariant{}, &model.ShopOrder{}, &model.SystemTask{})
 	}
 	require.NoError(t, migrate())
 
@@ -137,7 +137,33 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	buyer := model.User{Username: "shop-buyer", AffCode: "SHBY", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, AuthVersion: 1, Quota: 12345}
 	require.NoError(t, db.Create(&admin).Error)
 	require.NoError(t, db.Create(&buyer).Error)
-	require.NoError(t, migrate(), "migrating existing users and empty shop a second time")
+	// The previous shop schema used MySQL TEXT for buyer_data. Simulate that
+	// column on the otherwise identical order schema and retain an old order.
+	if mode == common.DatabaseTypeMySQL {
+		require.NoError(t, db.Exec("ALTER TABLE shop_orders MODIFY COLUMN buyer_data TEXT").Error)
+	}
+	oldOrder := model.ShopOrder{
+		OrderNo: "SHOP" + strings.Repeat("A", 26), CheckoutHash: strings.Repeat("0", 64),
+		ContactEmail: "old@example.test", ProductName: "Old GPT order",
+		ProductType: model.ShopProductOpenAI, DeliveryMethod: model.ShopDeliveryManual,
+		BuyerData: model.LongText(`{"session":"old-order-data"}`), PaymentMerchant: "old-merchant",
+	}
+	require.NoError(t, db.Create(&oldOrder).Error)
+	for range 2 {
+		require.NoError(t, migrate(), "migrating existing orders and users")
+	}
+	var migrated model.ShopOrder
+	require.NoError(t, db.First(&migrated, oldOrder.Id).Error)
+	require.Equal(t, oldOrder.BuyerData, migrated.BuyerData)
+	for _, index := range []string{"idx_shop_orders_order_no", "idx_shop_orders_checkout_hash", "shop_provider_trade"} {
+		require.True(t, db.Migrator().HasIndex(&model.ShopOrder{}, index), "existing index %s", index)
+	}
+	if mode == common.DatabaseTypeMySQL {
+		var columnType string
+		require.NoError(t, db.Raw("SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?", "shop_orders", "buyer_data").Scan(&columnType).Error)
+		require.Equal(t, "longtext", strings.ToLower(columnType))
+	}
+	require.NoError(t, db.Delete(&oldOrder).Error)
 	adminSession, err := service.CreateLoginSession(admin.Id, "password", "127.0.0.1", "test")
 	require.NoError(t, err)
 	buyerSession, err := service.CreateLoginSession(buyer.Id, "password", "127.0.0.1", "test")
@@ -152,18 +178,16 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	request(http.MethodGet, "/api/shop/admin/products", buyerSession.AccessToken, nil, false)
 	one := 1
 	item := model.ShopProductInput{
-		Kind: model.ShopTypeManualDigital, Category: "Gemini", Name: "Gemini trial", Listed: true,
+		ProductType: model.ShopProductGemini, DeliveryMethod: model.ShopDeliveryManual, Name: "Gemini trial", Listed: true,
 		Variants: []model.ShopVariantInput{{PriceMinor: 1990, Stock: &one, Enabled: true}},
 	}
+	invalidProduct := item
+	invalidProduct.DeliveryMethod = "automatic"
+	request(http.MethodPost, "/api/shop/admin/products", adminSession.AccessToken, invalidProduct, false)
 	product := shopTestRequest[model.ShopProduct](t, engine, http.MethodPost, "/api/shop/admin/products",
 		adminSession.AccessToken, item, true)
 	require.Len(t, product.Variants, 1)
 	variant := product.Variants[0]
-	preview := item
-	preview.Kind, preview.Category, preview.Name = model.ShopTypeSubscriptionPreview, "GPT", "GPT preview"
-	previewProduct := shopTestRequest[model.ShopProduct](t, engine, http.MethodPost, "/api/shop/admin/products",
-		adminSession.AccessToken, preview, true)
-	require.Len(t, previewProduct.Variants, 1)
 	type catalogResponse struct {
 		Products struct{ Items []model.ShopProduct } `json:"products"`
 		Methods  []struct{ Type string }             `json:"payment_methods"`
@@ -171,33 +195,56 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	catalog := shopTestRequest[catalogResponse](t, engine, http.MethodGet, "/api/shop/catalog", "", nil, true)
 	require.Len(t, catalog.Methods, 1)
 	assert.Equal(t, "alipay", catalog.Methods[0].Type)
-	require.Len(t, catalog.Products.Items, 2)
+	require.Len(t, catalog.Products.Items, 1)
 	assert.Nil(t, catalog.Products.Items[0].Variants[0].Stock)
-	assert.False(t, catalog.Products.Items[1].Orderable)
 
 	checkout := model.ShopCheckout{
 		ProductId: product.Id, VariantId: variant.Id, ExpectedMinor: 1990, PaymentMethod: "alipay",
-		CheckoutKey: strings.Repeat("a", 48), GuestCode: strings.Repeat("c", 48),
+		CheckoutKey: strings.Repeat("a", 48), ContactEmail: "guest@example.test",
 	}
 	invalid := checkout
+	invalid.ContactEmail = ""
+	request(http.MethodPost, "/api/shop/orders", "", invalid, false)
+	request(http.MethodPost, "/api/shop/orders", buyerSession.AccessToken, invalid, false)
+	invalid = checkout
 	invalid.ExpectedMinor = 1
 	request(http.MethodPost, "/api/shop/orders", "", invalid, false)
-	invalid = checkout
-	invalid.ProductId, invalid.VariantId = previewProduct.Id, previewProduct.Variants[0].Id
-	request(http.MethodPost, "/api/shop/orders", "", invalid, false)
+	subscription := model.ShopProductInput{
+		ProductType: model.ShopProductOpenAI, DeliveryMethod: model.ShopDeliveryManual, Name: "GPT Plus", Listed: true,
+		Variants: []model.ShopVariantInput{
+			{Label: "United States", PriceMinor: 13800, Enabled: true},
+			{Label: "Japan", PriceMinor: 15800, Enabled: true},
+			{Label: "Unavailable region", PriceMinor: 12800, Enabled: false},
+		},
+	}
+	configured := shopTestRequest[model.ShopProduct](t, engine, http.MethodPost, "/api/shop/admin/products",
+		adminSession.AccessToken, subscription, true)
+	require.Len(t, configured.Variants, 3)
+	adminCatalog := shopTestRequest[struct {
+		Items []model.ShopProduct
+		Total int
+	}](t, engine, http.MethodGet, "/api/shop/admin/products?product_type=openai&page_size=1", adminSession.AccessToken, nil, true)
+	require.Len(t, adminCatalog.Items, 1)
+	assert.Equal(t, 1, adminCatalog.Total)
+	assert.Equal(t, configured.Id, adminCatalog.Items[0].Id)
+	assert.Equal(t, model.ShopDeliveryManual, adminCatalog.Items[0].DeliveryMethod)
+	request(http.MethodGet, "/api/shop/admin/products?product_type=subscription", adminSession.AccessToken, nil, false)
+	catalog = shopTestRequest[catalogResponse](t, engine, http.MethodGet, "/api/shop/catalog", "", nil, true)
+	require.Len(t, catalog.Products.Items, 2)
+	assert.Len(t, catalog.Products.Items[1].Variants, 2)
 	order := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/orders", "", checkout, true)
 	require.NotEmpty(t, order.OrderNo)
 	retry := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/orders", "", checkout, true)
 	assert.Equal(t, order.OrderNo, retry.OrderNo)
 
 	otherOrder := checkout
-	otherOrder.CheckoutKey, otherOrder.GuestCode = strings.Repeat("b", 48), strings.Repeat("d", 48)
+	otherOrder.CheckoutKey, otherOrder.ContactEmail = strings.Repeat("b", 48), "buyer@example.test"
 	request(http.MethodPost, "/api/shop/orders", "", otherOrder, false)
 	catalog = shopTestRequest[catalogResponse](t, engine, http.MethodGet, "/api/shop/catalog", "", nil, true)
 	assert.True(t, catalog.Products.Items[0].Variants[0].SoldOut)
 
-	access := map[string]string{"order_no": order.OrderNo, "guest_code": checkout.GuestCode}
-	badAccess := map[string]string{"order_no": order.OrderNo, "guest_code": otherOrder.GuestCode}
+	access := map[string]string{"order_no": order.OrderNo, "contact_email": strings.ToUpper(checkout.ContactEmail)}
+	badAccess := map[string]string{"order_no": order.OrderNo, "contact_email": otherOrder.ContactEmail}
 	request(http.MethodPost, "/api/shop/lookup", "", badAccess, false)
 	request(http.MethodPost, "/api/shop/payment", "", badAccess, false)
 	request(http.MethodGet, "/api/shop/orders/"+order.OrderNo, buyerSession.AccessToken, nil, false)
@@ -210,12 +257,23 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	assert.Equal(t, "19.90", checkoutForm.Form["money"])
 	assert.Equal(t, order.OrderNo, checkoutForm.Form["out_trade_no"])
 	assert.Equal(t, "https://sandbox.example.test/submit.php", checkoutForm.URL)
-	assert.NotContains(t, checkoutForm.Form["return_url"], checkout.GuestCode)
+	assert.Equal(t, "https://shop.example.test/shop?guest_order="+order.OrderNo, checkoutForm.Form["return_url"])
+	assert.NotContains(t, checkoutForm.Form["return_url"], checkout.ContactEmail)
 
 	// Existing snapshots remain payable after a price change and delisting.
-	item.Name, item.Listed = "Renamed", false
+	productPath := "/api/shop/admin/products/" + strconv.Itoa(product.Id)
+	request(http.MethodPatch, productPath, buyerSession.AccessToken, map[string]bool{"listed": false}, false)
+	request(http.MethodPatch, productPath, adminSession.AccessToken, map[string]bool{}, false)
+	for range 2 {
+		request(http.MethodPatch, productPath, adminSession.AccessToken, map[string]bool{"listed": false}, true)
+	}
+	item.Name = "Renamed"
 	item.Variants[0].Id, item.Variants[0].PriceMinor = variant.Id, 2990
-	request(http.MethodPut, "/api/shop/admin/products/"+strconv.Itoa(product.Id), adminSession.AccessToken, item, true)
+	updated := shopTestRequest[model.ShopProduct](t, engine, http.MethodPut, productPath, adminSession.AccessToken, item, true)
+	assert.False(t, updated.Listed)
+	catalog = shopTestRequest[catalogResponse](t, engine, http.MethodGet, "/api/shop/catalog", "", nil, true)
+	require.Len(t, catalog.Products.Items, 1)
+	assert.Equal(t, configured.Id, catalog.Products.Items[0].Id)
 	pay := func(amount, trade string) string {
 		signed, err := epay.GenerateParamsWithError(map[string]string{
 			"pid": "shop-merchant", "out_trade_no": order.OrderNo, "trade_no": trade,
@@ -244,20 +302,26 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	reqOrder := "/api/shop/admin/orders/" + order.OrderNo
 	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "start"}, true)
 	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Activation invitation sent."}, true)
+	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Duplicate action."}, false)
 	delivered := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/lookup", "", access, true)
 	assert.Equal(t, model.ShopDelivered, delivered.FulfillmentStatus)
 	assert.Equal(t, "Activation invitation sent.", delivered.DeliveryNote)
 	assert.Equal(t, "Gemini trial", delivered.ProductName)
 	assert.EqualValues(t, 1990, delivered.PriceMinor)
+	assert.Empty(t, delivered.ContactEmail)
 
-	item.Listed = true
 	item.Variants[0].Stock, item.Variants[0].ExpectedStock, item.Variants[0].ChangeStock = &one, savedVariant.Stock, true
-	request(http.MethodPut, "/api/shop/admin/products/"+strconv.Itoa(product.Id), adminSession.AccessToken, item, true)
+	request(http.MethodPut, productPath, adminSession.AccessToken, item, true)
+	request(http.MethodPatch, productPath, adminSession.AccessToken, map[string]bool{"listed": true}, true)
 	accountCheckout := otherOrder
-	accountCheckout.GuestCode, accountCheckout.ExpectedMinor = "", 2990
+	accountCheckout.ExpectedMinor = 2990
 	accountOrder := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/orders", buyerSession.AccessToken, accountCheckout, true)
+	accountPayment := shopTestRequest[struct{ Form map[string]string }](t, engine, http.MethodPost, "/api/shop/payment",
+		buyerSession.AccessToken, model.ShopOrderAccess{OrderNo: accountOrder.OrderNo}, true)
+	assert.Equal(t, "https://shop.example.test/shop?order="+accountOrder.OrderNo, accountPayment.Form["return_url"])
 	request(http.MethodGet, "/api/shop/orders/"+accountOrder.OrderNo, buyerSession.AccessToken, nil, true)
 	request(http.MethodGet, "/api/shop/orders/"+accountOrder.OrderNo, adminSession.AccessToken, nil, false)
+	request(http.MethodPost, "/api/shop/lookup", "", map[string]string{"order_no": accountOrder.OrderNo, "contact_email": accountCheckout.ContactEmail}, true)
 	require.NoError(t, db.Model(&model.ShopOrder{}).Where("order_no = ?", accountOrder.OrderNo).
 		Update("expires_at", common.GetTimestamp()-1).Error)
 	order = accountOrder
@@ -265,6 +329,89 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	status := shopTestRequest[model.ShopOrder](t, engine, http.MethodGet, "/api/shop/orders/"+order.OrderNo, buyerSession.AccessToken, nil, true)
 	assert.Equal(t, model.ShopReview, status.FulfillmentStatus)
 	request(http.MethodPost, "/api/shop/admin/orders/"+order.OrderNo, adminSession.AccessToken, map[string]string{"action": "review"}, true)
+	request(http.MethodPost, "/api/shop/admin/orders/"+order.OrderNo, adminSession.AccessToken, map[string]string{"action": "start"}, true)
+	request(http.MethodPost, "/api/shop/admin/orders/"+order.OrderNo, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Account delivery complete."}, true)
+
+	planCheckout := model.ShopCheckout{
+		ProductId: configured.Id, VariantId: configured.Variants[1].Id,
+		ExpectedMinor: 15800, PaymentMethod: "alipay",
+		CheckoutKey: strings.Repeat("e", 48), ContactEmail: "subscription@example.test",
+		BuyerInput: map[string]string{"session": " \n" + `{"accessToken":"buyer-session","user":{"email":"buyer@example.test"},"extra":{"preserve":true}}` + "\n "},
+	}
+	request(http.MethodPost, "/api/shop/orders", "", planCheckout, false)
+	planCheckout.ExpectedRegion = "United States"
+	request(http.MethodPost, "/api/shop/orders", "", planCheckout, false)
+	planCheckout.ExpectedRegion, planCheckout.ExpectedMinor = "Japan", 13800
+	request(http.MethodPost, "/api/shop/orders", "", planCheckout, false)
+	planCheckout.ExpectedMinor = 15800
+	disabledCheckout := planCheckout
+	disabledCheckout.VariantId, disabledCheckout.ExpectedRegion, disabledCheckout.ExpectedMinor =
+		configured.Variants[2].Id, "Unavailable region", 12800
+	request(http.MethodPost, "/api/shop/orders", "", disabledCheckout, false)
+	badSession := planCheckout
+	for _, invalid := range []string{
+		" ", "{broken", "just-a-token", `[]`,
+		`{"accessToken":"buyer-session"}`,
+		`{"user":{"email":"buyer@example.test"}}`,
+		`{"sessionToken":"buyer-session","user":{"email":""}}`,
+	} {
+		badSession.BuyerInput = map[string]string{"session": invalid}
+		request(http.MethodPost, "/api/shop/orders", "", badSession, false)
+	}
+	order = shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/orders", "", planCheckout, true)
+	planOrderNo := order.OrderNo
+	adminOrder := shopTestRequest[struct {
+		BuyerData map[string]string `json:"buyer_data"`
+	}](t, engine, http.MethodGet, "/api/shop/admin/orders/"+planOrderNo, adminSession.AccessToken, nil, true)
+	assert.Equal(t, planCheckout.BuyerInput["session"], adminOrder.BuyerData["session"])
+	longCheckout := planCheckout
+	longCheckout.CheckoutKey = strings.Repeat("f", 48)
+	longSession := `{"sessionToken":"synthetic","user":{"email":"buyer@example.test"},"extra":"` + strings.Repeat("x", 70_000) + `"}`
+	longCheckout.BuyerInput = map[string]string{"session": longSession}
+	longOrder := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/orders", "", longCheckout, true)
+	longAdminOrder := shopTestRequest[struct {
+		BuyerData map[string]string `json:"buyer_data"`
+	}](t, engine, http.MethodGet, "/api/shop/admin/orders/"+longOrder.OrderNo, adminSession.AccessToken, nil, true)
+	assert.Equal(t, longSession, longAdminOrder.BuyerData["session"])
+
+	assert.Equal(t, "GPT Plus", order.ProductName)
+	assert.Equal(t, "Japan", order.VariantLabel)
+	assert.EqualValues(t, 15800, order.PriceMinor)
+	planAccess := model.ShopOrderAccess{OrderNo: planOrderNo, ContactEmail: planCheckout.ContactEmail}
+	planPayment := shopTestRequest[struct{ Form map[string]string }](t, engine, http.MethodPost, "/api/shop/payment", "", planAccess, true)
+	assert.Equal(t, "158.00", planPayment.Form["money"])
+	require.Equal(t, "fail", pay("138.00", "subscription-payment"))
+	require.Equal(t, "success", pay("158.00", "subscription-payment"))
+	planOrderPath := "/api/shop/admin/orders/" + planOrderNo
+	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "start"}, true)
+	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Subscription delivered."}, true)
+	planOrder := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/lookup", "", planAccess, true)
+	assert.Equal(t, model.ShopDelivered, planOrder.FulfillmentStatus)
+	assert.Equal(t, "Japan", planOrder.VariantLabel)
+
+	var notices []model.SystemTask
+	require.NoError(t, db.Where("type IN ?", []string{
+		model.SystemTaskTypeShopPaymentEmail, model.SystemTaskTypeShopDeliveryEmail,
+	}).Order("id ASC").Find(&notices).Error)
+	wantNotices := []struct {
+		taskType string
+		orderNo  string
+	}{
+		{model.SystemTaskTypeShopPaymentEmail, delivered.OrderNo},
+		{model.SystemTaskTypeShopDeliveryEmail, delivered.OrderNo},
+		{model.SystemTaskTypeShopDeliveryEmail, accountOrder.OrderNo},
+		{model.SystemTaskTypeShopPaymentEmail, planOrderNo},
+		{model.SystemTaskTypeShopDeliveryEmail, planOrderNo},
+	}
+	require.Len(t, notices, len(wantNotices), "verified guest payments and completed deliveries each queue one email")
+	for i, want := range wantNotices {
+		var payload model.ShopOrderEmailPayload
+		require.NoError(t, notices[i].DecodePayload(&payload))
+		assert.Equal(t, want.taskType, notices[i].Type)
+		assert.Equal(t, want.orderNo, payload.OrderNo)
+		assert.Equal(t, model.SystemTaskStatusPending, notices[i].Status)
+		assert.NotContains(t, notices[i].Payload, "@")
+	}
 	require.NoError(t, db.First(&buyer, buyer.Id).Error)
 	assert.EqualValues(t, 12345, buyer.Quota)
 }

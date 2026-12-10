@@ -1,10 +1,10 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"mime"
 	"net/http"
-	"net/mail"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -30,7 +30,7 @@ func shopJSON(c *gin.Context, input any) bool {
 		common.ApiErrorT(c, "Invalid parameters")
 		return false
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 32<<10)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 512<<10)
 	if err := c.ShouldBindJSON(input); err != nil {
 		common.ApiErrorT(c, "Invalid parameters")
 		return false
@@ -42,6 +42,12 @@ func shopError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrShopInput):
 		common.ApiErrorT(c, "Invalid shop details")
+	case errors.Is(err, model.ErrShopContactEmail):
+		common.ApiErrorT(c, "Enter a valid email address")
+	case errors.Is(err, model.ErrShopSession):
+		common.ApiErrorT(c, "Invalid ChatGPT Session format")
+	case errors.Is(err, model.ErrShopRegion):
+		common.ApiErrorT(c, "Enter a region")
 	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, model.ErrShopUnavailable):
 		common.ApiErrorT(c, "The shop item or order could not be found")
 	case errors.Is(err, model.ErrShopPriceChange):
@@ -59,7 +65,7 @@ func shopError(c *gin.Context, err error) {
 
 func GetShopCatalog(c *gin.Context) {
 	page := shopPage(c)
-	products, total, err := model.ListShopProducts(c.Request.Context(), true, page)
+	products, total, err := model.ListShopProducts(c.Request.Context(), true, "", page)
 	if err != nil {
 		shopError(c, err)
 		return
@@ -71,7 +77,7 @@ func GetShopCatalog(c *gin.Context) {
 
 func GetShopAdminProducts(c *gin.Context) {
 	page := shopPage(c)
-	products, total, err := model.ListShopProducts(c.Request.Context(), false, page)
+	products, total, err := model.ListShopProducts(c.Request.Context(), false, c.Query("product_type"), page)
 	if err != nil {
 		shopError(c, err)
 		return
@@ -103,6 +109,29 @@ func SaveShopAdminProduct(c *gin.Context) {
 	common.ApiSuccess(c, product)
 }
 
+func SetShopAdminProductListing(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	var input struct {
+		Listed *bool `json:"listed"`
+	}
+	if !shopJSON(c, &input) {
+		return
+	}
+	if input.Listed == nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	if err := model.SetShopProductListing(c.Request.Context(), id, *input.Listed); err != nil {
+		shopError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
 // Shop writes with an Authorization header must have a current browser
 // session. Falling back to guest would assign an order to the wrong owner.
 func shopBuyer(c *gin.Context) (int, bool) {
@@ -125,14 +154,6 @@ func CreateShopOrder(c *gin.Context) {
 	if !shopJSON(c, &input) {
 		return
 	}
-	input.ContactEmail = strings.TrimSpace(input.ContactEmail)
-	if input.ContactEmail != "" {
-		address, err := mail.ParseAddress(input.ContactEmail)
-		if err != nil || len(input.ContactEmail) > 254 || address.Address != input.ContactEmail {
-			common.ApiErrorT(c, "Enter a valid email address")
-			return
-		}
-	}
 	client := shopCheckoutClient()
 	if client == nil || !shopPaymentMethodEnabled(input.PaymentMethod) {
 		common.ApiErrorT(c, "This payment method is unavailable")
@@ -146,16 +167,12 @@ func CreateShopOrder(c *gin.Context) {
 	common.ApiSuccess(c, newShopBuyerOrder(order))
 }
 
-type shopOrderAccess struct {
-	OrderNo   string `json:"order_no"`
-	GuestCode string `json:"guest_code"`
-}
-
 type shopBuyerOrder struct {
 	OrderNo           string `json:"order_no"`
 	ProductName       string `json:"product_name"`
 	VariantLabel      string `json:"variant_label"`
-	Category          string `json:"category"`
+	ProductType       string `json:"product_type"`
+	DeliveryMethod    string `json:"delivery_method"`
 	PriceMinor        int64  `json:"price_minor"`
 	PaymentMethod     string `json:"payment_method"`
 	PaymentStatus     string `json:"payment_status"`
@@ -170,7 +187,8 @@ type shopBuyerOrder struct {
 func newShopBuyerOrder(order *model.ShopOrder) shopBuyerOrder {
 	return shopBuyerOrder{
 		OrderNo: order.OrderNo, ProductName: order.ProductName, VariantLabel: order.VariantLabel,
-		Category: order.Category, PriceMinor: order.PriceMinor, PaymentMethod: order.PaymentMethod,
+		ProductType: order.ProductType, DeliveryMethod: order.DeliveryMethod,
+		PriceMinor: order.PriceMinor, PaymentMethod: order.PaymentMethod,
 		PaymentStatus: order.PaymentStatus, FulfillmentStatus: order.FulfillmentStatus,
 		CreatedAt: order.CreatedAt, ExpiresAt: order.ExpiresAt, PaidAt: order.PaidAt,
 		DeliveredAt: order.DeliveredAt, DeliveryNote: order.DeliveryNote,
@@ -178,11 +196,11 @@ func newShopBuyerOrder(order *model.ShopOrder) shopBuyerOrder {
 }
 
 func LookupShopGuestOrder(c *gin.Context) {
-	var input shopOrderAccess
+	var input model.ShopOrderAccess
 	if !shopJSON(c, &input) {
 		return
 	}
-	order, err := model.GetShopOrder(c.Request.Context(), strings.TrimSpace(input.OrderNo), 0, strings.TrimSpace(input.GuestCode))
+	order, err := model.GetShopOrder(c.Request.Context(), input, 0)
 	if err != nil {
 		shopError(c, err)
 		return
@@ -191,7 +209,7 @@ func LookupShopGuestOrder(c *gin.Context) {
 }
 
 func GetShopAccountOrder(c *gin.Context) {
-	order, err := model.GetShopOrder(c.Request.Context(), c.Param("order_no"), c.GetInt("id"), "")
+	order, err := model.GetShopOrder(c.Request.Context(), model.ShopOrderAccess{OrderNo: c.Param("order_no")}, c.GetInt("id"))
 	if err != nil {
 		shopError(c, err)
 		return
@@ -216,6 +234,41 @@ func ListShopAccountOrders(c *gin.Context) {
 	common.ApiSuccess(c, page)
 }
 
+type shopAdminOrder struct {
+	shopBuyerOrder
+	UserId          int               `json:"user_id"`
+	ContactEmail    string            `json:"contact_email"`
+	ProviderTradeNo *string           `json:"provider_trade_no,omitempty"`
+	ReviewReason    string            `json:"review_reason,omitempty"`
+	HandledBy       int               `json:"handled_by,omitempty"`
+	BuyerData       map[string]string `json:"buyer_data,omitempty"`
+}
+
+func newShopAdminOrder(ctx context.Context, order *model.ShopOrder, includeBuyerData bool) shopAdminOrder {
+	result := shopAdminOrder{
+		shopBuyerOrder: newShopBuyerOrder(order), UserId: order.UserId,
+		ContactEmail: order.ContactEmail, ProviderTradeNo: order.ProviderTradeNo,
+		ReviewReason: order.ReviewReason, HandledBy: order.HandledBy,
+	}
+	if includeBuyerData && order.BuyerData != "" {
+		result.BuyerData = make(map[string]string)
+		if err := common.UnmarshalJsonStr(string(order.BuyerData), &result.BuyerData); err != nil {
+			logger.LogWarn(ctx, "Invalid stored shop buyer data")
+			result.BuyerData = nil
+		}
+	}
+	return result
+}
+
+func GetShopAdminOrder(c *gin.Context) {
+	order, err := model.GetShopAdminOrder(c.Request.Context(), c.Param("order_no"))
+	if err != nil {
+		shopError(c, err)
+		return
+	}
+	common.ApiSuccess(c, newShopAdminOrder(c.Request.Context(), order, true))
+}
+
 func ListShopAdminOrders(c *gin.Context) {
 	page := shopPage(c)
 	filter := c.DefaultQuery("status", model.ShopAwaitingWork)
@@ -224,7 +277,11 @@ func ListShopAdminOrders(c *gin.Context) {
 		shopError(c, err)
 		return
 	}
-	page.SetItems(orders)
+	items := make([]shopAdminOrder, 0, len(orders))
+	for i := range orders {
+		items = append(items, newShopAdminOrder(c.Request.Context(), &orders[i], false))
+	}
+	page.SetItems(items)
 	page.SetTotal(int(total))
 	common.ApiSuccess(c, page)
 }

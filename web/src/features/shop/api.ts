@@ -30,6 +30,7 @@ import type {
   ShopPage,
   ShopProduct,
   ShopProductInput,
+  ShopProductType,
 } from './types'
 
 type ShopResponse<T> = { success: boolean; message: string; data: T }
@@ -47,11 +48,14 @@ export async function getShopCatalog(page: number): Promise<ShopCatalog> {
   return requireServerSuccess(response.data).data
 }
 
-export async function createShopOrder(input: ShopCheckout): Promise<ShopOrder> {
+export async function createShopOrder(
+  input: ShopCheckout,
+  guest: boolean
+): Promise<ShopOrder> {
   const response = await api.post<ShopResponse<ShopOrder>>(
     '/api/shop/orders',
     input,
-    input.guest_code ? publicRequest : undefined
+    guest ? publicRequest : undefined
   )
   return requireServerSuccess(response.data).data
 }
@@ -61,7 +65,7 @@ export async function getShopPayment(
 ): Promise<{ url: string; form: Record<string, string> }> {
   const response = await api.post<
     ShopResponse<{ url: string; form: Record<string, string> }>
-  >('/api/shop/payment', input, input.guest_code ? publicRequest : undefined)
+  >('/api/shop/payment', input, input.contact_email ? publicRequest : undefined)
   return requireServerSuccess(response.data).data
 }
 
@@ -97,15 +101,31 @@ export async function listShopAccountOrders(
 }
 
 export async function listShopAdminProducts(
-  page: number
+  page: number,
+  productType: ShopProductType | ''
 ): Promise<ShopPage<ShopProduct>> {
   const response = await api.get<ShopResponse<ShopPage<ShopProduct>>>(
     '/api/shop/admin/products',
     {
-      params: { p: page, page_size: 15 },
+      params: {
+        p: page,
+        page_size: 15,
+        product_type: productType || undefined,
+      },
     }
   )
   return requireServerSuccess(response.data).data
+}
+
+export async function setShopAdminProductListing(
+  id: number,
+  listed: boolean
+): Promise<void> {
+  const response = await api.patch<ShopResponse<null>>(
+    `/api/shop/admin/products/${id}`,
+    { listed }
+  )
+  requireServerSuccess(response.data)
 }
 
 export async function saveShopAdminProduct(
@@ -121,6 +141,15 @@ export async function saveShopAdminProduct(
         '/api/shop/admin/products',
         input
       )
+  return requireServerSuccess(response.data).data
+}
+
+export async function getShopAdminOrder(
+  number: string
+): Promise<ShopAdminOrder> {
+  const response = await api.get<ShopResponse<ShopAdminOrder>>(
+    `/api/shop/admin/orders/${encodeURIComponent(number)}`
+  )
   return requireServerSuccess(response.data).data
 }
 

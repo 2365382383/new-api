@@ -18,107 +18,98 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useMutation } from '@tanstack/react-query'
-import { Plus } from 'lucide-react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { z } from 'zod'
 
-import { Dialog } from '@/components/dialog'
+import {
+  SideDrawerSection,
+  sideDrawerContentClassName,
+  sideDrawerFooterClassName,
+  sideDrawerFormClassName,
+  sideDrawerHeaderClassName,
+  sideDrawerSwitchItemClassName,
+} from '@/components/drawer-layout'
 import { Button } from '@/components/ui/button'
 import {
   Field,
-  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Sheet,
+  SheetContent,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { saveShopAdminProduct } from '../api'
-import type { ShopProduct } from '../types'
-
-const shopProductEditorSchema = z.object({
-  kind: z.enum(['manual_digital', 'subscription_preview']),
-  category: z.string().trim().min(1).max(40),
-  name: z.string().trim().min(1).max(100),
-  description: z.string().trim().max(2_000),
-  listed: z.boolean(),
-  variants: z
-    .array(
-      z.object({
-        savedId: z.number().int().nonnegative(),
-        label: z.string().trim().max(80),
-        price: z
-          .string()
-          .trim()
-          .regex(/^\d{1,7}(\.\d{1,2})?$/)
-          .refine((price) => Number(price) > 0 && Number(price) <= 1_000_000),
-        stock: z
-          .string()
-          .trim()
-          .regex(/^\d{0,6}$/)
-          .refine((stock) => Number(stock) <= 100_000),
-        enabled: z.boolean(),
-      })
-    )
-    .min(1)
-    .max(16),
-})
-type ProductFields = z.infer<typeof shopProductEditorSchema>
-
-const newVariant = {
-  savedId: 0,
-  label: '',
-  price: '',
-  stock: '',
-  enabled: true,
-}
+import {
+  shopDeliveryMethods,
+  shopProductTypeOptions,
+  shopProductTypes,
+} from '../constants'
+import {
+  newShopVariant,
+  shopProductFormSchema,
+  type ShopProductFields,
+} from '../lib/product-form'
+import type { ShopDeliveryMethod, ShopProduct } from '../types'
+import { ShopProductVariants } from './product-variants'
 
 export function ShopProductEditor(props: {
   product?: ShopProduct
   onClose: () => void
-  onSaved: () => void
 }) {
   const { t } = useTranslation()
   const session = useAuthStore((state) => state.auth.session?.sid)
-  const form = useForm<ProductFields>({
-    resolver: zodResolver(shopProductEditorSchema),
-    defaultValues: props.product
-      ? {
-          kind: props.product.kind,
-          category: props.product.category,
-          name: props.product.name,
-          description: props.product.description,
-          listed: props.product.listed,
-          variants: props.product.variants.map((variant) => ({
-            savedId: variant.id,
-            label: variant.label,
-            price: (variant.price_minor / 100).toFixed(2),
-            stock: variant.stock?.toString() ?? '',
-            enabled: variant.enabled,
-          })),
-        }
-      : {
-          kind: 'manual_digital',
-          category: '',
-          name: '',
-          description: '',
-          listed: false,
-          variants: [newVariant],
-        },
+  const queryClient = useQueryClient()
+  const form = useForm<ShopProductFields>({
+    resolver: zodResolver(shopProductFormSchema),
+    defaultValues: {
+      product_type: props.product?.product_type ?? 'openai',
+      delivery_method: props.product?.delivery_method ?? 'manual',
+      name: props.product?.name ?? '',
+      description: props.product?.description ?? '',
+      listed: false,
+      variants: props.product?.variants.map((variant) => ({
+        savedId: variant.id,
+        label: variant.label,
+        price: (variant.price_minor / 100).toFixed(2),
+        stock: variant.stock?.toString() ?? '',
+        enabled: variant.enabled,
+      })) ?? [newShopVariant],
+    },
   })
-  const kind = useWatch({ control: form.control, name: 'kind' })
+  const productType = useWatch({ control: form.control, name: 'product_type' })
+  const typeOptions = shopProductTypeOptions.map((value) => ({
+    value,
+    label: t(shopProductTypes[value].labelKey),
+  }))
+  const deliveryOptions = (
+    Object.keys(shopDeliveryMethods) as ShopDeliveryMethod[]
+  ).map((value) => ({ value, label: t(shopDeliveryMethods[value]) }))
   const variants = useFieldArray({ control: form.control, name: 'variants' })
   const mutation = useMutation({
-    mutationFn: (value: ProductFields) =>
+    mutationFn: (value: ShopProductFields) =>
       saveShopAdminProduct(props.product?.id, {
         ...value,
+        listed: props.product ? undefined : value.listed,
         variants: value.variants.map((variant) => {
           const prior = props.product?.variants.find(
             (item) => item.id === variant.savedId
@@ -127,8 +118,12 @@ export function ShopProductEditor(props: {
           const [whole, fraction = ''] = variant.price.split('.')
           return {
             id: variant.savedId,
-            label: variant.label,
-            enabled: variant.enabled,
+            label: shopProductTypes[value.product_type].requiresRegion
+              ? variant.label
+              : '',
+            enabled:
+              !shopProductTypes[value.product_type].requiresRegion ||
+              variant.enabled,
             price_minor: Number(whole) * 100 + Number(fraction.padEnd(2, '0')),
             stock,
             expected_stock: prior?.stock ?? null,
@@ -139,235 +134,186 @@ export function ShopProductEditor(props: {
     onSuccess: () => {
       if (session !== useAuthStore.getState().auth.session?.sid) return
       toast.success(t('Product saved'))
-      props.onSaved()
+      void queryClient.invalidateQueries({
+        queryKey: ['shop-admin', session, 'products'],
+      })
+      void queryClient.invalidateQueries({ queryKey: ['shop', 'catalog'] })
+      props.onClose()
     },
   })
 
   return (
-    <Dialog
+    <Sheet
       open
       onOpenChange={(open) => {
         if (!open && !mutation.isPending) props.onClose()
       }}
-      title={props.product ? t('Edit product') : t('Add product')}
-      contentClassName='sm:max-w-2xl'
     >
-      <form
-        className='space-y-5'
-        onSubmit={form.handleSubmit((value) => mutation.mutate(value))}
-      >
-        <FieldGroup className='gap-3'>
-          <div className='grid gap-3 sm:grid-cols-2'>
-            <Field>
-              <FieldLabel htmlFor='shop-product-kind'>
-                {t('Purchase type')}
-              </FieldLabel>
-              <Controller
-                control={form.control}
-                name='kind'
-                render={({ field }) => (
-                  <NativeSelect
-                    id='shop-product-kind'
-                    className='w-full [&_select]:min-h-10'
-                    value={field.value}
-                    disabled={!!props.product || mutation.isPending}
-                    onChange={(event) => {
-                      field.onChange(event.target.value)
-                      if (event.target.value === 'manual_digital') {
-                        variants.replace(form.getValues('variants').slice(0, 1))
-                      }
-                    }}
-                  >
-                    <NativeSelectOption value='manual_digital'>
-                      {t('Manual delivery')}
-                    </NativeSelectOption>
-                    <NativeSelectOption value='subscription_preview'>
-                      {t('Subscription preview')}
-                    </NativeSelectOption>
-                  </NativeSelect>
-                )}
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor='shop-product-category'>
-                {t('Category')}
-              </FieldLabel>
-              <Input
-                id='shop-product-category'
-                className='min-h-10'
-                maxLength={40}
-                placeholder='Gemini'
-                aria-invalid={!!form.formState.errors.category}
-                {...form.register('category')}
-              />
-              {form.formState.errors.category && (
-                <FieldError>{t('Enter a category')}</FieldError>
-              )}
-            </Field>
-          </div>
-          <Field>
-            <FieldLabel htmlFor='shop-product-name'>
-              {t('Product name')}
-            </FieldLabel>
-            <Input
-              id='shop-product-name'
-              className='min-h-10'
-              maxLength={100}
-              aria-invalid={!!form.formState.errors.name}
-              {...form.register('name')}
-            />
-            {form.formState.errors.name && (
-              <FieldError>{t('Enter a product name')}</FieldError>
-            )}
-          </Field>
-          <Field>
-            <FieldLabel htmlFor='shop-product-description'>
-              {t('Description')}
-            </FieldLabel>
-            <Textarea
-              id='shop-product-description'
-              rows={3}
-              maxLength={2_000}
-              {...form.register('description')}
-            />
-          </Field>
-          <Field
-            orientation='horizontal'
-            className='justify-between rounded-lg border p-3'
-          >
-            <FieldLabel htmlFor='shop-product-listed'>
-              {t('List in the shop')}
-            </FieldLabel>
-            <Controller
-              control={form.control}
-              name='listed'
-              render={({ field }) => (
-                <Switch
-                  id='shop-product-listed'
-                  checked={field.value}
-                  onCheckedChange={field.onChange}
-                />
-              )}
-            />
-          </Field>
-        </FieldGroup>
-
-        <div className='space-y-3'>
-          {variants.fields.map((variant, index) => (
-            <fieldset
-              key={variant.id}
-              className='border-border min-w-0 space-y-3 rounded-lg border p-3'
-            >
-              <legend className='px-1 text-sm font-medium'>
-                {kind === 'subscription_preview'
-                  ? t('Specification {{number}}', { number: index + 1 })
-                  : t('Price and stock')}
-              </legend>
-              {kind === 'subscription_preview' && (
+      <SheetContent className={sideDrawerContentClassName('sm:max-w-xl')}>
+        <SheetHeader className={sideDrawerHeaderClassName('pr-14 sm:pr-14')}>
+          <SheetTitle>
+            {props.product ? t('Edit shop product') : t('Add shop product')}
+          </SheetTitle>
+        </SheetHeader>
+        <form
+          id='shop-product-form'
+          className={sideDrawerFormClassName()}
+          onSubmit={form.handleSubmit((value) => mutation.mutate(value))}
+        >
+          <SideDrawerSection>
+            <FieldGroup className='gap-4'>
+              <div className='grid gap-4 sm:grid-cols-2'>
                 <Field>
-                  <FieldLabel htmlFor={`shop-label-${index}`}>
-                    {t('Specification')}
+                  <FieldLabel htmlFor='shop-product-type'>
+                    {t('Product type')}
                   </FieldLabel>
-                  <Input
-                    id={`shop-label-${index}`}
-                    placeholder={t('Example: One month')}
-                    maxLength={80}
-                    {...form.register(`variants.${index}.label`)}
-                  />
-                </Field>
-              )}
-              <div className='grid gap-3 sm:grid-cols-2'>
-                <Field>
-                  <FieldLabel htmlFor={`shop-price-${index}`}>
-                    {t('Price (CNY)')}
-                  </FieldLabel>
-                  <Input
-                    id={`shop-price-${index}`}
-                    className='min-h-10'
-                    inputMode='decimal'
-                    maxLength={10}
-                    placeholder='19.90'
-                    aria-invalid={
-                      !!form.formState.errors.variants?.[index]?.price
-                    }
-                    {...form.register(`variants.${index}.price`)}
-                  />
-                  {form.formState.errors.variants?.[index]?.price && (
-                    <FieldError>{t('Enter a valid price')}</FieldError>
-                  )}
-                </Field>
-                {kind === 'manual_digital' && (
-                  <Field>
-                    <FieldLabel htmlFor={`shop-stock-${index}`}>
-                      {t('Stock (optional)')}
-                    </FieldLabel>
-                    <Input
-                      id={`shop-stock-${index}`}
-                      className='min-h-10'
-                      inputMode='numeric'
-                      maxLength={6}
-                      aria-invalid={
-                        !!form.formState.errors.variants?.[index]?.stock
-                      }
-                      {...form.register(`variants.${index}.stock`)}
-                    />
-                    {form.formState.errors.variants?.[index]?.stock ? (
-                      <FieldError>
-                        {t('Enter a valid stock quantity')}
-                      </FieldError>
-                    ) : (
-                      <FieldDescription>
-                        {t('Leave empty for on-demand delivery.')}
-                      </FieldDescription>
+                  <Controller
+                    control={form.control}
+                    name='product_type'
+                    render={({ field }) => (
+                      <Select
+                        name={field.name}
+                        items={typeOptions}
+                        value={field.value}
+                        disabled={!!props.product || mutation.isPending}
+                        onValueChange={(type) => {
+                          if (type === null) return
+                          const limit = shopProductTypes[type].maxVariants
+                          if (variants.fields.length > limit) {
+                            variants.replace(
+                              form.getValues('variants').slice(0, limit)
+                            )
+                          }
+                          form.clearErrors('variants')
+                          field.onChange(type)
+                        }}
+                      >
+                        <SelectTrigger
+                          id='shop-product-type'
+                          className='w-full'
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent alignItemWithTrigger={false}>
+                          <SelectGroup>
+                            {typeOptions.map((option) => (
+                              <SelectItem
+                                key={option.value}
+                                value={option.value}
+                              >
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
                     )}
-                  </Field>
-                )}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor='shop-delivery-method'>
+                    {t('Delivery method')}
+                  </FieldLabel>
+                  <Controller
+                    control={form.control}
+                    name='delivery_method'
+                    render={({ field }) => (
+                      <Select
+                        name={field.name}
+                        items={deliveryOptions}
+                        value={field.value}
+                        disabled={mutation.isPending}
+                        onValueChange={(value) => {
+                          if (value !== null) field.onChange(value)
+                        }}
+                      >
+                        <SelectTrigger
+                          id='shop-delivery-method'
+                          className='w-full'
+                          ref={field.ref}
+                          onBlur={field.onBlur}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent alignItemWithTrigger={false}>
+                          <SelectGroup>
+                            {deliveryOptions.map((option) => (
+                              <SelectItem
+                                key={option.value}
+                                value={option.value}
+                              >
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectGroup>
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                </Field>
               </div>
-              {kind === 'subscription_preview' && (
-                <div className='flex flex-wrap items-center justify-between gap-2'>
-                  <Field orientation='horizontal'>
-                    <FieldLabel htmlFor={`shop-enabled-${index}`}>
-                      {t('Show specification')}
-                    </FieldLabel>
-                    <Controller
-                      control={form.control}
-                      name={`variants.${index}.enabled`}
-                      render={({ field }) => (
-                        <Switch
-                          id={`shop-enabled-${index}`}
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      )}
-                    />
-                  </Field>
-                  {variant.savedId === 0 && variants.fields.length > 1 && (
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='sm'
-                      onClick={() => variants.remove(index)}
-                    >
-                      {t('Remove')}
-                    </Button>
-                  )}
-                </div>
+              <Field data-invalid={!!form.formState.errors.name}>
+                <FieldLabel htmlFor='shop-product-name'>
+                  {t('Product name')}
+                </FieldLabel>
+                <Input
+                  id='shop-product-name'
+                  maxLength={100}
+                  disabled={mutation.isPending}
+                  aria-invalid={!!form.formState.errors.name}
+                  {...form.register('name')}
+                />
+                {form.formState.errors.name && (
+                  <FieldError>{t('Enter a product name')}</FieldError>
+                )}
+              </Field>
+              <Field>
+                <FieldLabel htmlFor='shop-product-description'>
+                  {t('Description')}
+                </FieldLabel>
+                <Textarea
+                  id='shop-product-description'
+                  rows={3}
+                  maxLength={2_000}
+                  disabled={mutation.isPending}
+                  {...form.register('description')}
+                />
+              </Field>
+              {!props.product && (
+                <Field
+                  orientation='horizontal'
+                  className={sideDrawerSwitchItemClassName()}
+                >
+                  <FieldLabel htmlFor='shop-product-listed'>
+                    {t('List in the shop')}
+                  </FieldLabel>
+                  <Controller
+                    control={form.control}
+                    name='listed'
+                    render={({ field }) => (
+                      <Switch
+                        id='shop-product-listed'
+                        checked={field.value}
+                        disabled={mutation.isPending}
+                        onCheckedChange={field.onChange}
+                      />
+                    )}
+                  />
+                </Field>
               )}
-            </fieldset>
-          ))}
-          {kind === 'subscription_preview' && variants.fields.length < 16 && (
-            <Button
-              type='button'
-              variant='outline'
-              onClick={() => variants.append(newVariant)}
-            >
-              <Plus aria-hidden /> {t('Add specification')}
-            </Button>
-          )}
-        </div>
-        <div className='flex justify-end gap-2'>
+            </FieldGroup>
+          </SideDrawerSection>
+          <ShopProductVariants
+            form={form}
+            variants={variants}
+            type={productType}
+            disabled={mutation.isPending}
+          />
+        </form>
+        <SheetFooter className={sideDrawerFooterClassName()}>
           <Button
-            type='button'
             variant='outline'
             onClick={props.onClose}
             disabled={mutation.isPending}
@@ -376,13 +322,13 @@ export function ShopProductEditor(props: {
           </Button>
           <Button
             type='submit'
-            className='min-h-10'
+            form='shop-product-form'
             disabled={mutation.isPending}
           >
-            {t('Save product')}
+            {mutation.isPending ? t('Saving...') : t('Save product')}
           </Button>
-        </div>
-      </form>
-    </Dialog>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
   )
 }

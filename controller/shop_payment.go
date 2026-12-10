@@ -80,20 +80,20 @@ func shopPaymentMethods() []shopPayMethod {
 }
 
 func StartShopPayment(c *gin.Context) {
-	var input shopOrderAccess
+	var input model.ShopOrderAccess
 	if !shopJSON(c, &input) {
 		return
 	}
 
 	userId := 0
-	if input.GuestCode == "" {
+	if input.ContactEmail == "" && input.GuestCode == "" {
 		var ok bool
 		userId, ok = shopBuyer(c)
 		if !ok {
 			return
 		}
 	}
-	order, err := model.GetShopOrder(c.Request.Context(), input.OrderNo, userId, input.GuestCode)
+	order, err := model.GetShopOrder(c.Request.Context(), input, userId)
 	if err != nil {
 		shopError(c, err)
 		return
@@ -110,7 +110,12 @@ func StartShopPayment(c *gin.Context) {
 
 	callback := strings.TrimRight(service.GetCallbackAddress(), "/")
 	notifyURL := shopPaymentURL(callback + "/api/shop/epay/notify")
-	returnURL := shopPaymentURL(paymentReturnPath("/shop?order=" + url.QueryEscape(order.OrderNo)))
+	orderParam := "order"
+	if order.UserId == 0 {
+		orderParam = "guest_order"
+	}
+	returnParams := url.Values{orderParam: {order.OrderNo}}
+	returnURL := shopPaymentURL(paymentReturnPath("/shop?" + returnParams.Encode()))
 	if notifyURL == nil || returnURL == nil {
 		common.ApiErrorT(c, "This payment method is unavailable")
 		return

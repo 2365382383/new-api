@@ -20,13 +20,12 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ShoppingBag } from 'lucide-react'
-import { type ReactNode, useState } from 'react'
-import { useForm } from 'react-hook-form'
+import { ArrowLeft, ArrowRight, ShoppingBag } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Controller, useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { z } from 'zod'
 
-import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -37,22 +36,37 @@ import {
   FieldGroup,
   FieldLabel,
 } from '@/components/ui/field'
-import { Input } from '@/components/ui/input'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Textarea } from '@/components/ui/textarea'
 import { useStatus } from '@/hooks/use-status'
-import { toIntlLocale } from '@/i18n/languages'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { createShopOrder } from '../api'
-import { formatShopPrice, shopRandomCode } from '../lib'
-import type { ShopPaymentMethod, ShopProduct } from '../types'
-import { ShopPayButton } from './pay-button'
-import { ShopOrderStatus } from './shop-state'
+import { shopDeliveryMethods, shopProductTypes } from '../constants'
+import {
+  shopContactEmail,
+  shopRandomCode,
+  shopSessionError,
+  shopSessionMaxLength,
+} from '../lib'
+import type { ShopCheckout, ShopPaymentMethod, ShopProduct } from '../types'
+import { ShopCheckoutOrderCreated } from './checkout-order-created'
+import { ShopContactEmailField } from './contact-email-field'
+import { ShopOrderSummary } from './order-summary'
+import { ShopSessionGuide } from './session-guide'
+import { ShopSubscriptionRegions } from './subscription-regions'
 
 const checkoutSchema = z.object({
-  contact_email: z.union([z.email().max(254), z.literal('')]),
+  contact_email: shopContactEmail,
   payment_method: z.string().min(1),
+  session: z.string(),
 })
 type CheckoutFields = z.infer<typeof checkoutSchema>
 
@@ -60,120 +74,135 @@ export function ShopOfferDialog(props: {
   product: ShopProduct
   methods: ShopPaymentMethod[]
   redirectTo: string
+  initialRegionId?: number
   onClose: () => void
 }) {
-  const { t, i18n } = useTranslation()
+  const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
+  const paymentOptions = props.methods.map((method) => ({
+    value: method.type,
+    label: method.name,
+  }))
   const { status } = useStatus()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const type = shopProductTypes[props.product.product_type]
+  const subscription = props.product.product_type === 'openai'
+  const variants = props.product.variants.filter((item) => item.enabled)
+  const regions = variants.filter((item) => item.label.trim() !== '')
+  const initialRegion = regions.find(
+    (item) => item.id === props.initialRegionId && !item.sold_out
+  )
+  const defaultRegion = initialRegion ?? regions.find((item) => !item.sold_out)
   const [guest, setGuest] = useState(false)
-  const [variantId, setVariantId] = useState(props.product.variants[0]?.id)
+  const [sessionEdited, setSessionEdited] = useState(false)
   const [checkoutKey] = useState(shopRandomCode)
-  const [guestCode] = useState(shopRandomCode)
-  const variant = props.product.variants.find((item) => item.id === variantId)
+  const [regionId, setRegionId] = useState(defaultRegion?.id)
+  const [regionConfirmed, setRegionConfirmed] = useState(!!initialRegion)
+  const stepHeading = useRef<HTMLHeadingElement>(null)
+  const variant = subscription
+    ? regions.find((item) => item.id === regionId && !item.sold_out)
+    : variants[0]
+  const selectingRegion = subscription && (!regionConfirmed || !variant)
   const form = useForm<CheckoutFields>({
     resolver: zodResolver(checkoutSchema),
     defaultValues: {
       contact_email: '',
       payment_method: props.methods[0]?.type ?? '',
+      session: '',
     },
   })
-  const create = useMutation({ mutationFn: createShopOrder })
+  const create = useMutation({
+    mutationFn: (input: ShopCheckout) => createShopOrder(input, !user),
+  })
+  const session = form.watch('session')
+  const sessionError = useMemo(() => shopSessionError(session), [session])
   const order = create.data
+  const contactEmail = create.variables?.contact_email ?? ''
   const signInTarget =
     status?.register_enabled === false || status?.self_use_mode_enabled
       ? '/sign-in'
       : '/sign-up'
+  const signInRedirect =
+    subscription && variant
+      ? `${props.redirectTo}&region=${variant.id}`
+      : props.redirectTo
 
-  const submit = form.handleSubmit((input) => {
-    if (
-      !variant ||
-      !props.product.orderable ||
-      variant.sold_out ||
-      (!user && !guest)
-    ) {
-      return
+  useEffect(() => {
+    stepHeading.current?.focus()
+  }, [selectingRegion])
+
+  const submit = form.handleSubmit(
+    (input) => {
+      if (subscription && shopSessionError(input.session)) {
+        setSessionEdited(true)
+        return
+      }
+      if (
+        !variant ||
+        variant.sold_out ||
+        selectingRegion ||
+        (!user && !guest) ||
+        !props.methods.some((method) => method.type === input.payment_method)
+      ) {
+        return
+      }
+      create.mutate({
+        contact_email: input.contact_email,
+        payment_method: input.payment_method,
+        product_id: props.product.id,
+        variant_id: variant.id,
+        expected_minor: variant.price_minor,
+        expected_region: subscription ? variant.label : undefined,
+        checkout_key: checkoutKey,
+        buyer_input: subscription ? { session: input.session } : {},
+      })
+    },
+    () => {
+      if (subscription) setSessionEdited(true)
     }
-    create.mutate({
-      ...input,
-      contact_email: input.contact_email.trim(),
-      product_id: props.product.id,
-      variant_id: variant.id,
-      expected_minor: variant.price_minor,
-      checkout_key: checkoutKey,
-      guest_code: user ? '' : guestCode,
-    })
-  })
+  )
 
   let action: ReactNode
   if (order) {
     action = (
-      <>
-        <ShopOrderStatus order={order} />
-        <dl className='grid gap-3 text-sm'>
-          <div className='min-w-0'>
-            <dt className='text-muted-foreground'>{t('Order number')}</dt>
-            <dd className='flex items-center justify-between gap-2'>
-              <code className='min-w-0 wrap-anywhere'>{order.order_no}</code>
-              <CopyButton
-                value={order.order_no}
-                aria-label={t('Copy order number')}
-              />
-            </dd>
-          </div>
-          {!user && (
-            <div className='min-w-0'>
-              <dt className='text-muted-foreground'>
-                {t('Guest lookup code')}
-              </dt>
-              <dd className='flex items-center justify-between gap-2'>
-                <code className='min-w-0 wrap-anywhere'>{guestCode}</code>
-                <CopyButton
-                  value={guestCode}
-                  aria-label={t('Copy lookup code')}
-                />
-              </dd>
-            </div>
-          )}
-        </dl>
-        {!user && (
+      <ShopCheckoutOrderCreated
+        order={order}
+        email={contactEmail}
+        guest={!user}
+      />
+    )
+  } else if (selectingRegion) {
+    action = (
+      <section className='space-y-3'>
+        <h3
+          ref={stepHeading}
+          tabIndex={-1}
+          className='font-semibold outline-none'
+        >
+          {t('Choose a region')}
+        </h3>
+        {regions.length > 0 ? (
+          <ShopSubscriptionRegions
+            items={regions}
+            value={regionId}
+            onChange={setRegionId}
+          />
+        ) : (
           <Alert>
             <AlertDescription>
-              {t(
-                'Save the order number and lookup code before paying. You will need them to open this guest order.'
-              )}
+              {t('No regions are available for this plan.')}
             </AlertDescription>
           </Alert>
         )}
-        <div className='flex flex-wrap justify-end gap-2'>
-          {!user && (
-            <CopyButton
-              value={`${t('Order number')}: ${order.order_no}\n${t('Guest lookup code')}: ${guestCode}`}
-              aria-label={t('Copy order and lookup code')}
-              className='min-h-10 w-full sm:w-auto'
-              variant='outline'
-              size='default'
-            >
-              {t('Copy order and lookup code')}
-            </CopyButton>
-          )}
-          <ShopPayButton
-            className='w-full sm:w-auto'
-            access={{
-              order_no: order.order_no,
-              guest_code: user ? '' : guestCode,
-            }}
-          />
+        <div className='flex justify-end'>
+          <Button
+            className='min-h-10 w-full sm:w-auto'
+            disabled={!variant}
+            onClick={() => setRegionConfirmed(true)}
+          >
+            {t('Continue to contact details')} <ArrowRight aria-hidden />
+          </Button>
         </div>
-      </>
-    )
-  } else if (!props.product.orderable) {
-    action = (
-      <Alert>
-        <AlertDescription>
-          {t('This item is a preview and is not open for purchase yet.')}
-        </AlertDescription>
-      </Alert>
+      </section>
     )
   } else if (variant?.sold_out) {
     action = (
@@ -202,7 +231,7 @@ export function ShopOfferDialog(props: {
         <Link
           className={buttonVariants({ className: 'min-h-10' })}
           to={signInTarget}
-          search={{ redirect: props.redirectTo }}
+          search={{ redirect: signInRedirect }}
         >
           {t('Sign in or register')}
         </Link>
@@ -210,47 +239,118 @@ export function ShopOfferDialog(props: {
     )
   } else {
     action = (
-      <form onSubmit={submit} className='space-y-4'>
+      <form onSubmit={submit} className='space-y-4' noValidate>
         <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor='shop-email'>
-              {t('Delivery email (optional)')}
-            </FieldLabel>
-            <Input
-              id='shop-email'
-              type='email'
-              autoComplete='email'
-              maxLength={254}
-              className='min-h-10'
-              disabled={create.isPending}
-              aria-invalid={!!form.formState.errors.contact_email}
-              {...form.register('contact_email')}
-            />
-            <FieldDescription>
-              {t(
-                'Leave an email if the seller needs to contact you about delivery.'
+          {subscription && (
+            <Field data-invalid={sessionEdited && !!sessionError}>
+              <div className='flex items-center justify-between gap-3'>
+                <div className='flex min-w-0 flex-wrap items-center gap-x-1'>
+                  <FieldLabel htmlFor='shop-chatgpt-session'>
+                    {t('ChatGPT complete Session')}
+                  </FieldLabel>
+                  <ShopSessionGuide />
+                </div>
+                {sessionEdited && (
+                  <span
+                    role='status'
+                    className={
+                      sessionError
+                        ? 'text-destructive text-xs'
+                        : 'text-xs text-green-700 dark:text-green-300'
+                    }
+                  >
+                    {sessionError ? t('Format incorrect') : t('Format correct')}
+                  </span>
+                )}
+              </div>
+              <Textarea
+                id='shop-chatgpt-session'
+                className='field-sizing-fixed h-32 min-h-32 resize-none font-mono text-xs leading-relaxed'
+                rows={6}
+                required
+                spellCheck={false}
+                autoComplete='off'
+                disabled={create.isPending}
+                placeholder='{"accessToken":"...","sessionToken":"...","user":{...}}'
+                aria-invalid={sessionEdited && !!sessionError}
+                aria-describedby={
+                  sessionEdited && sessionError
+                    ? 'shop-chatgpt-session-help shop-chatgpt-session-error'
+                    : 'shop-chatgpt-session-help'
+                }
+                {...form.register('session', {
+                  onChange: () => setSessionEdited(true),
+                })}
+              />
+              <FieldDescription
+                id='shop-chatgpt-session-help'
+                className='leading-relaxed'
+              >
+                {t(
+                  'Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.'
+                )}
+              </FieldDescription>
+              {sessionEdited && sessionError && (
+                <FieldError id='shop-chatgpt-session-error'>
+                  {t(sessionError)}
+                </FieldError>
               )}
-            </FieldDescription>
-            {form.formState.errors.contact_email && (
-              <FieldError>{t('Enter a valid email address')}</FieldError>
-            )}
-          </Field>
+              <span className='text-muted-foreground text-xs tabular-nums'>
+                {session.length} / {shopSessionMaxLength}
+              </span>
+            </Field>
+          )}
+          <ShopContactEmailField
+            id='shop-email'
+            label={t('Notification email')}
+            description={
+              guest
+                ? t(
+                    'We will email your order number after payment and notify you again when it is delivered.'
+                  )
+                : t('We will email you when your order is delivered.')
+            }
+            autoComplete='email'
+            required
+            disabled={create.isPending}
+            invalid={!!form.formState.errors.contact_email}
+            {...form.register('contact_email')}
+          />
           <Field>
             <FieldLabel htmlFor='shop-payment-method'>
               {t('Payment Method')}
             </FieldLabel>
-            <NativeSelect
-              id='shop-payment-method'
-              className='w-full [&_select]:min-h-10'
-              disabled={create.isPending}
-              {...form.register('payment_method')}
-            >
-              {props.methods.map((method) => (
-                <NativeSelectOption key={method.type} value={method.type}>
-                  {method.name}
-                </NativeSelectOption>
-              ))}
-            </NativeSelect>
+            <Controller
+              name='payment_method'
+              control={form.control}
+              render={({ field }) => (
+                <Select
+                  name={field.name}
+                  items={paymentOptions}
+                  value={field.value}
+                  disabled={create.isPending}
+                  onValueChange={field.onChange}
+                >
+                  <SelectTrigger
+                    id='shop-payment-method'
+                    className='min-h-10 w-full'
+                    ref={field.ref}
+                    onBlur={field.onBlur}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent alignItemWithTrigger={false}>
+                    <SelectGroup>
+                      {paymentOptions.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              )}
+            />
           </Field>
         </FieldGroup>
         <div className='flex justify-end'>
@@ -266,6 +366,7 @@ export function ShopOfferDialog(props: {
     )
   }
 
+  const regionLabel = order?.variant_label ?? variant?.label
   return (
     <Dialog
       open
@@ -274,8 +375,12 @@ export function ShopOfferDialog(props: {
       }}
       title={order ? t('Order created') : props.product.name}
       titleClassName='text-xl font-semibold'
-      description={order ? undefined : props.product.category}
-      contentClassName='sm:max-w-lg'
+      description={order ? undefined : t(type.labelKey)}
+      contentClassName={
+        subscription
+          ? 'sm:max-w-2xl data-[nested-dialog-open]:invisible'
+          : 'sm:max-w-lg'
+      }
     >
       <div className='space-y-4'>
         {!order && props.product.description && (
@@ -283,67 +388,67 @@ export function ShopOfferDialog(props: {
             {props.product.description}
           </p>
         )}
-        {!order && props.product.variants.length > 1 && (
-          <Field>
-            <FieldLabel id='shop-variant-label'>
-              {t('Specification')}
-            </FieldLabel>
-            <RadioGroup
-              aria-labelledby='shop-variant-label'
-              value={variantId}
-              disabled={create.isPending}
-              onValueChange={(value) => setVariantId(Number(value))}
-            >
-              {props.product.variants.map((item) => {
-                const optionId = `shop-variant-${item.id}`
-                return (
-                  <FieldLabel
-                    key={item.id}
-                    htmlFor={optionId}
-                    className='hover:bg-muted/40 min-h-11 w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5'
-                  >
-                    <RadioGroupItem
-                      id={optionId}
-                      value={item.id}
-                      aria-labelledby={`${optionId}-name`}
-                      aria-describedby={`${optionId}-price`}
-                    />
-                    <span
-                      id={`${optionId}-name`}
-                      className='min-w-0 flex-1 text-sm wrap-anywhere'
-                    >
-                      {item.label}
-                    </span>
-                    <span
-                      id={`${optionId}-price`}
-                      className='shrink-0 text-sm font-medium tabular-nums'
-                    >
-                      {formatShopPrice(item.price_minor, locale)}
-                    </span>
-                  </FieldLabel>
-                )
-              })}
-            </RadioGroup>
-          </Field>
-        )}
-        {variant && (
-          <div
-            role='group'
-            aria-label={t('Order summary')}
-            className='bg-muted/45 flex items-center justify-between gap-3 rounded-lg p-3'
+        {(subscription || variant) && (
+          <ShopOrderSummary
+            label={order?.product_name ?? props.product.name}
+            priceMinor={order?.price_minor ?? variant?.price_minor}
           >
-            <span className='min-w-0 text-sm font-medium wrap-break-word'>
-              {order?.product_name ?? (variant.label || props.product.name)}
-            </span>
-            <strong className='shrink-0 text-lg tabular-nums'>
-              {formatShopPrice(
-                order?.price_minor ?? variant.price_minor,
-                locale
-              )}
-            </strong>
-          </div>
+            {subscription && (
+              <dl className='border-border/70 grid grid-cols-2 gap-x-4 gap-y-3 border-t pt-3 text-sm sm:grid-cols-3'>
+                <div className='min-w-0'>
+                  <dt className='text-muted-foreground'>
+                    {t('Subscription term')}
+                  </dt>
+                  <dd className='mt-0.5 font-medium'>{t('One month')}</dd>
+                </div>
+                <div className='min-w-0'>
+                  <dt className='text-muted-foreground'>{t('Region')}</dt>
+                  <dd className='mt-0.5 font-medium wrap-anywhere'>
+                    {regionLabel ?? t('Not selected')}
+                  </dd>
+                </div>
+                <div>
+                  <dt className='text-muted-foreground'>{t('Delivery')}</dt>
+                  <dd className='mt-0.5 font-medium'>
+                    {t(shopDeliveryMethods[props.product.delivery_method])}
+                  </dd>
+                </div>
+              </dl>
+            )}
+          </ShopOrderSummary>
         )}
-        {action}
+        {subscription && !selectingRegion && !order && (
+          <section
+            className='space-y-3'
+            aria-labelledby='shop-checkout-heading'
+          >
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <h3
+                id='shop-checkout-heading'
+                ref={stepHeading}
+                tabIndex={-1}
+                className='font-semibold outline-none'
+              >
+                {t('Contact details')}
+              </h3>
+              <Button
+                variant='ghost'
+                size='sm'
+                disabled={create.isPending}
+                onClick={() => setRegionConfirmed(false)}
+              >
+                <ArrowLeft aria-hidden /> {t('Change region')}
+              </Button>
+            </div>
+            <p className='text-muted-foreground text-sm leading-relaxed'>
+              {t(
+                'Provide the complete Session so the subscription can be processed.'
+              )}
+            </p>
+            {action}
+          </section>
+        )}
+        {(!subscription || selectingRegion || order) && action}
       </div>
     </Dialog>
   )

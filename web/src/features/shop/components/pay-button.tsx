@@ -31,19 +31,44 @@ import type { ShopOrderAccess } from '../types'
 export function ShopPayButton(props: {
   access: ShopOrderAccess
   className?: string
+  onPaymentOpened?: () => void
 }) {
   const { t } = useTranslation()
   const payment = useMutation({
-    mutationFn: getShopPayment,
-    onSuccess: (checkout) =>
-      submitPaymentForm(checkout.url, checkout.form, 'same_tab'),
+    mutationFn: async (tab: Window | null) => {
+      try {
+        const checkout = await getShopPayment(props.access)
+        if (tab?.closed) return false
+        submitPaymentForm(
+          checkout.url,
+          checkout.form,
+          'same_tab',
+          tab?.document
+        )
+        return true
+      } catch (error) {
+        if (tab && !tab.closed) tab.close()
+        throw error
+      }
+    },
+    onSuccess: (opened) => {
+      if (opened) props.onPaymentOpened?.()
+    },
   })
 
   return (
     <Button
       className={cn('min-h-10', props.className)}
       disabled={payment.isPending}
-      onClick={() => payment.mutate(props.access)}
+      onClick={() => {
+        // Open during the click so browsers can keep the tab while we fetch the form.
+        const tab = window.open('about:blank', '_blank')
+        if (tab) {
+          tab.opener = null
+          tab.document.title = t('Go to payment')
+        }
+        payment.mutate(tab)
+      }}
     >
       {payment.isPending ? (
         <Loader2 className='animate-spin' aria-hidden />

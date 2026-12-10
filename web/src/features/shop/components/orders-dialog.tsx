@@ -48,14 +48,15 @@ import {
   listShopAccountOrders,
   lookupShopGuestOrder,
 } from '../api'
-import { formatShopPrice, shopLookupCode, shopOrderNumber } from '../lib'
+import { formatShopPrice, shopContactEmail, shopOrderNumber } from '../lib'
 import type { ShopOrder, ShopOrderAccess } from '../types'
+import { ShopContactEmailField } from './contact-email-field'
 import { ShopPayButton } from './pay-button'
 import { ShopOrderStatus, ShopPagination } from './shop-state'
 
 const lookupSchema = z.object({
   order_no: z.string().trim().regex(shopOrderNumber),
-  guest_code: z.string().trim().regex(shopLookupCode),
+  contact_email: shopContactEmail,
 })
 
 function ShopOrderDetail(props: {
@@ -127,9 +128,9 @@ function ShopOrderDetail(props: {
 
 function GuestLookup(props: { number?: string }) {
   const { t } = useTranslation()
-  const form = useForm<ShopOrderAccess>({
+  const form = useForm<z.infer<typeof lookupSchema>>({
     resolver: zodResolver(lookupSchema),
-    defaultValues: { order_no: props.number ?? '', guest_code: '' },
+    defaultValues: { order_no: props.number ?? '', contact_email: '' },
   })
   const lookup = useMutation({
     mutationFn: lookupShopGuestOrder,
@@ -155,6 +156,7 @@ function GuestLookup(props: { number?: string }) {
   return (
     <form
       className='space-y-4'
+      noValidate
       onSubmit={form.handleSubmit((input) => lookup.mutate(input))}
     >
       <FieldGroup>
@@ -174,23 +176,17 @@ function GuestLookup(props: { number?: string }) {
             <FieldError>{t('Enter a valid order number')}</FieldError>
           )}
         </Field>
-        <Field>
-          <FieldLabel htmlFor='shop-guest-lookup'>
-            {t('Guest lookup code')}
-          </FieldLabel>
-          <Input
-            id='shop-guest-lookup'
-            type='password'
-            className='min-h-10'
-            autoComplete='off'
-            maxLength={60}
-            aria-invalid={!!form.formState.errors.guest_code}
-            {...form.register('guest_code')}
-          />
-          {form.formState.errors.guest_code && (
-            <FieldError>{t('Enter the lookup code from checkout')}</FieldError>
+        <ShopContactEmailField
+          id='shop-guest-email'
+          label={t('Checkout email')}
+          description={t(
+            'Use the same email you entered when placing the order.'
           )}
-        </Field>
+          autoComplete='email'
+          required
+          invalid={!!form.formState.errors.contact_email}
+          {...form.register('contact_email')}
+        />
       </FieldGroup>
       {lookup.isError && (
         <p className='text-destructive text-sm' role='alert'>
@@ -243,7 +239,7 @@ function AccountOrders(props: { initialOrder?: string; session: string }) {
       detail = (
         <ShopOrderDetail
           order={order.data}
-          access={{ order_no: number, guest_code: '' }}
+          access={{ order_no: number }}
           fetching={order.isFetching}
           onRefresh={() => void order.refetch()}
         />
@@ -307,6 +303,7 @@ function AccountOrders(props: { initialOrder?: string; session: string }) {
 
 export function ShopOrdersDialog(props: {
   number?: string
+  guest?: boolean
   onClose: () => void
 }) {
   const { t } = useTranslation()
@@ -321,13 +318,19 @@ export function ShopOrdersDialog(props: {
       contentClassName='sm:max-w-xl'
     >
       {session ? (
-        <Tabs defaultValue='account' className='gap-4'>
+        <Tabs
+          defaultValue={props.guest ? 'guest' : 'account'}
+          className='gap-4'
+        >
           <TabsList>
             <TabsTrigger value='account'>{t('My orders')}</TabsTrigger>
             <TabsTrigger value='guest'>{t('Guest lookup')}</TabsTrigger>
           </TabsList>
           <TabsContent value='account'>
-            <AccountOrders initialOrder={props.number} session={session} />
+            <AccountOrders
+              initialOrder={props.guest ? undefined : props.number}
+              session={session}
+            />
           </TabsContent>
           <TabsContent value='guest'>
             <GuestLookup number={props.number} />

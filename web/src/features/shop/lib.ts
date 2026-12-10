@@ -20,12 +20,51 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 export const shopOrderNumber = /^SHOP[A-Z2-7]{26}$/
-export const shopLookupCode = /^[0-9a-f]{48}$/
+export const shopContactEmail = z.string().trim().pipe(z.email().max(254))
+export const shopSessionMaxLength = 100_000
+
+function shopSessionHasText(value: unknown): boolean {
+  return typeof value === 'string' && /[^\p{White_Space}\uFEFF]/u.test(value)
+}
+
+export function shopSessionError(session: string): string | undefined {
+  if (!session.trim()) return 'Enter the complete ChatGPT Session'
+  if (session.length > shopSessionMaxLength) {
+    return 'ChatGPT Session is too long'
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(session)
+  } catch {
+    return 'Paste a valid ChatGPT Session JSON object'
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return 'Paste a valid ChatGPT Session JSON object'
+  }
+  const value = parsed as Record<string, unknown>
+  const hasToken = [value.accessToken, value.sessionToken].some(
+    shopSessionHasText
+  )
+  if (!hasToken) return 'Session is missing accessToken or sessionToken'
+
+  const user = value.user
+  if (!user || typeof user !== 'object' || Array.isArray(user)) {
+    return 'Session is missing the account email'
+  }
+  const email = (user as Record<string, unknown>).email
+  if (!shopSessionHasText(email)) {
+    return 'Session is missing the account email'
+  }
+  return undefined
+}
 
 export const shopSearchSchema = z.object({
   p: z.number().int().positive().max(1_000_000).optional().catch(undefined),
   product: z.number().int().positive().optional().catch(undefined),
+  region: z.number().int().positive().optional().catch(undefined),
   order: z.string().regex(shopOrderNumber).optional().catch(undefined),
+  guest_order: z.string().regex(shopOrderNumber).optional().catch(undefined),
   orders: z.boolean().optional().catch(undefined),
 })
 export type ShopSearch = z.infer<typeof shopSearchSchema>

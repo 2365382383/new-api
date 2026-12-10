@@ -48,7 +48,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/shop/admin/products":          accessTokenSessionRule,
 	"POST /api/shop/admin/products":         accessTokenSessionRule,
 	"PUT /api/shop/admin/products/:id":      accessTokenSessionRule,
+	"PATCH /api/shop/admin/products/:id":    accessTokenSessionRule,
 	"GET /api/shop/admin/orders":            accessTokenSessionRule,
+	"GET /api/shop/admin/orders/:order_no":  accessTokenSessionRule,
 	"POST /api/shop/admin/orders/:order_no": accessTokenSessionRule,
 
 	// router/api-router.go: top level

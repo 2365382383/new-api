@@ -17,7 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-export type ShopKind = 'manual_digital' | 'subscription_preview'
+import type { shopDeliveryMethods, shopProductTypes } from './constants'
+
+export type ShopProductType = keyof typeof shopProductTypes
+export type ShopDeliveryMethod = keyof typeof shopDeliveryMethods
 
 export type ShopVariant = {
   id: number
@@ -30,19 +33,19 @@ export type ShopVariant = {
 
 export type ShopProduct = {
   id: number
-  kind: ShopKind
-  category: string
+  product_type: ShopProductType
+  delivery_method: ShopDeliveryMethod
   name: string
   description: string
   listed: boolean
-  orderable: boolean
   variants: ShopVariant[]
 }
 
 export type ShopProductInput = Pick<
   ShopProduct,
-  'kind' | 'category' | 'name' | 'description' | 'listed'
+  'product_type' | 'delivery_method' | 'name' | 'description'
 > & {
+  listed?: boolean
   variants: (Omit<ShopVariant, 'sold_out'> & {
     change_stock: boolean
     expected_stock: number | null
@@ -73,7 +76,8 @@ export type ShopOrder = {
   order_no: string
   product_name: string
   variant_label: string
-  category: string
+  product_type: ShopProductType
+  delivery_method: ShopDeliveryMethod
   price_minor: number
   payment_method: string
   payment_status: 'awaiting_payment' | 'paid'
@@ -85,22 +89,26 @@ export type ShopOrder = {
   delivery_note?: string
 }
 
+export type ShopBuyerData = Record<string, string>
+
 export type ShopAdminOrder = ShopOrder & {
   user_id: number
   contact_email: string
   provider_trade_no?: string
   review_reason?: 'late_payment' | 'stock'
   handled_by?: number
+  buyer_data?: ShopBuyerData
 }
 
 export type ShopCheckout = {
   product_id: number
   variant_id: number
   expected_minor: number
+  expected_region?: string
   checkout_key: string
-  guest_code: string
   payment_method: string
   contact_email: string
+  buyer_input: ShopBuyerData
 }
-export type ShopOrderAccess = { order_no: string; guest_code: string }
+export type ShopOrderAccess = { order_no: string; contact_email?: string }
 export type ShopAdminAction = 'review' | 'start' | 'deliver'

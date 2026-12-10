@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { ArrowRight, ReceiptText, ShoppingBag } from 'lucide-react'
+import { ReceiptText, ShoppingBag } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,11 +27,9 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
-  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -46,13 +44,9 @@ import { getShopCatalog } from './api'
 import { ShopOfferDialog } from './components/offer-dialog'
 import { ShopOrdersDialog } from './components/orders-dialog'
 import { ShopPagination } from './components/shop-state'
+import { shopDeliveryMethods, shopProductTypes } from './constants'
 import { formatShopPrice } from './lib'
-import type { ShopProduct } from './types'
-
-const categoryIcons = new Map([
-  ['gemini', 'Gemini.Color'],
-  ['gpt', 'OpenAI'],
-])
+import type { ShopProduct, ShopProductType } from './types'
 
 function ProductCard(props: { product: ShopProduct; onOpen: () => void }) {
   const { t, i18n } = useTranslation()
@@ -61,19 +55,13 @@ function ProductCard(props: { product: ShopProduct; onOpen: () => void }) {
   const prices = variants.map((item) => item.price_minor)
   const soldOut = variants.every((item) => item.sold_out)
   const price = formatShopPrice(Math.min(...prices), locale)
-  let action = t('View options')
-  if (props.product.orderable) action = soldOut ? t('Sold out') : t('Buy')
+  const canBuy = !soldOut
   return (
     <Card className='h-full gap-0 rounded-2xl py-0'>
       <CardHeader className='gap-2.5 p-5 pb-4'>
         <CardTitle className='min-w-0 text-lg leading-snug font-semibold wrap-break-word'>
           <h3>{props.product.name}</h3>
         </CardTitle>
-        {!props.product.orderable && (
-          <CardAction>
-            <Badge variant='secondary'>{t('Preview')}</Badge>
-          </CardAction>
-        )}
         {props.product.description && (
           <CardDescription className='line-clamp-3 max-w-prose leading-relaxed wrap-break-word whitespace-pre-line'>
             {props.product.description}
@@ -85,25 +73,22 @@ function ProductCard(props: { product: ShopProduct; onOpen: () => void }) {
           <p className='text-[1.125rem] font-semibold tracking-tight tabular-nums'>
             {new Set(prices).size > 1 ? t('From {{price}}', { price }) : price}
           </p>
-          {props.product.orderable && (
-            <p className='text-muted-foreground mt-0.5 text-xs'>
-              {t('Manual delivery')}
-            </p>
-          )}
+          <p className='text-muted-foreground mt-0.5 text-xs'>
+            {t(shopDeliveryMethods[props.product.delivery_method])}
+          </p>
         </div>
         <Button
-          variant={props.product.orderable ? 'default' : 'outline'}
-          disabled={props.product.orderable && soldOut}
+          variant='outline'
+          disabled={!canBuy}
           onClick={props.onOpen}
-          className='min-h-10'
+          className='max-sm:min-h-10'
           aria-label={
-            props.product.orderable && !soldOut
+            canBuy
               ? t('Buy {{product}}', { product: props.product.name })
               : undefined
           }
         >
-          {action}
-          {!soldOut && <ArrowRight aria-hidden />}
+          {canBuy ? t('Buy') : t('Sold out')}
         </Button>
       </CardContent>
     </Card>
@@ -115,7 +100,7 @@ export function Shop() {
   const search = useSearch({ from: '/shop/' })
   const navigate = useNavigate({ from: '/shop/' })
   const user = useAuthStore((state) => state.auth.user)
-  const [category, setCategory] = useState<string>()
+  const [productType, setProductType] = useState<ShopProductType>()
   const page = search.p ?? 1
   const catalog = useQuery({
     queryKey: ['shop', 'catalog', page],
@@ -125,28 +110,26 @@ export function Shop() {
     (item) => item.variants.length > 0
   )
   const offer = products.find((item) => item.id === search.product)
-  const categories = [...new Set(products.map((item) => item.category))]
+  const availableTypes = [...new Set(products.map((item) => item.product_type))]
   const active =
-    offer?.category ??
-    categories.find((name) => name === category) ??
-    categories[0]
-  const orderDialogOpen = search.orders || !!search.order
+    offer?.product_type ??
+    availableTypes.find((type) => type === productType) ??
+    availableTypes[0]
+  const orderNumber = search.guest_order ?? search.order
+  const orderDialogOpen = search.orders || !!orderNumber
   const openOrders = () =>
     void navigate({ search: { p: search.p, orders: true } })
+  const closeDialog = () =>
+    void navigate({ search: { p: search.p }, replace: true })
   const orderLabel = user ? t('My orders') : t('Look up order')
 
   return (
     <PublicLayout showMainContainer={false} headerProps={{ fullWidth: true }}>
       <main className='w-full min-w-0 px-4 pt-22 pb-16 sm:px-6 sm:pt-27 lg:px-8 2xl:px-12'>
-        <header className='border-border/80 mb-7 flex flex-wrap items-end justify-between gap-4 border-b pb-6 sm:mb-8'>
-          <div className='min-w-0 space-y-2'>
-            <h1 className='text-3xl leading-tight font-semibold tracking-tight sm:text-4xl'>
-              {t('Shop')}
-            </h1>
-            <p className='text-muted-foreground max-w-xl text-sm leading-relaxed sm:text-base'>
-              {t('Choose an item and track delivery from your order details.')}
-            </p>
-          </div>
+        <header className='border-border/80 mb-5 flex flex-wrap items-center justify-between gap-3 border-b pb-4 sm:mb-6'>
+          <h1 className='min-w-0 text-2xl leading-tight font-semibold tracking-tight sm:text-3xl'>
+            {t('Coder Api Shop')}
+          </h1>
           <Button variant='outline' className='min-h-10' onClick={openOrders}>
             <ReceiptText aria-hidden /> {orderLabel}
           </Button>
@@ -160,46 +143,44 @@ export function Shop() {
             {active ? (
               <Tabs
                 value={active}
-                onValueChange={setCategory}
+                onValueChange={setProductType}
                 className='min-w-0 gap-5'
               >
                 <div className='min-w-0 overflow-x-auto p-1'>
                   <TabsList
                     className='mx-auto flex min-h-12 w-max gap-1 rounded-xl p-1 sm:min-h-13'
-                    aria-label={t('Product categories')}
+                    aria-label={t('Product type')}
                   >
-                    {categories.map((name) => {
-                      const icon = categoryIcons.get(name.toLowerCase())
+                    {availableTypes.map((type) => {
+                      const config = shopProductTypes[type]
                       return (
                         <TabsTrigger
-                          key={name}
-                          value={name}
+                          key={type}
+                          value={type}
                           className='data-active:border-primary/30 h-10 max-w-48 min-w-26 shrink-0 gap-2 px-4 text-base font-semibold sm:h-11 sm:min-w-32 sm:px-5'
                         >
-                          {icon && (
-                            <span
-                              aria-hidden
-                              className='grid size-5 shrink-0 place-items-center'
-                            >
-                              {getLobeIcon(icon)}
-                            </span>
-                          )}
-                          <span className='truncate'>{name}</span>
+                          <span
+                            aria-hidden
+                            className='grid size-5 shrink-0 place-items-center'
+                          >
+                            {getLobeIcon(config.icon)}
+                          </span>
+                          <span className='truncate'>{t(config.labelKey)}</span>
                         </TabsTrigger>
                       )
                     })}
                   </TabsList>
                 </div>
                 <TabsContent key={active} value={active}>
-                  <div className='grid grid-cols-[min(100%,30rem)] gap-4 md:grid-cols-[repeat(auto-fill,minmax(min(100%,22rem),1fr))]'>
+                  <div className='grid grid-cols-[min(100%,30rem)] gap-4 md:auto-rows-[minmax(12.75rem,1fr)] md:grid-cols-[repeat(auto-fill,minmax(min(100%,26.5rem),1fr))]'>
                     {products
-                      .filter((item) => item.category === active)
+                      .filter((item) => item.product_type === active)
                       .map((product) => (
                         <ProductCard
                           key={product.id}
                           product={product}
                           onOpen={() => {
-                            setCategory(product.category)
+                            setProductType(product.product_type)
                             void navigate({
                               search: { p: search.p, product: product.id },
                             })
@@ -228,19 +209,17 @@ export function Shop() {
           key={`${offer.id}:${user?.id ?? 'guest'}`}
           product={offer}
           methods={catalog.data.payment_methods}
+          initialRegionId={search.region}
           redirectTo={`/shop?product=${offer.id}${search.p ? `&p=${search.p}` : ''}`}
-          onClose={() =>
-            void navigate({ search: { p: search.p }, replace: true })
-          }
+          onClose={closeDialog}
         />
       )}
       {orderDialogOpen && (
         <ShopOrdersDialog
-          key={search.order ?? 'orders'}
-          number={search.order}
-          onClose={() =>
-            void navigate({ search: { p: search.p }, replace: true })
-          }
+          key={orderNumber ?? 'orders'}
+          number={orderNumber}
+          guest={!!search.guest_order}
+          onClose={closeDialog}
         />
       )}
     </PublicLayout>

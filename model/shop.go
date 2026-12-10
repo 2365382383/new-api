@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -11,23 +13,22 @@ import (
 )
 
 const (
-	ShopTypeManualDigital       = "manual_digital"
-	ShopTypeSubscriptionPreview = "subscription_preview"
-	ShopMaxPriceMinor           = 100_000_000
-	shopMaxStock                = 100_000
+	ShopProductOpenAI  = "openai"
+	ShopProductGemini  = "gemini"
+	ShopDeliveryManual = "manual"
+	ShopMaxPriceMinor  = 100_000_000
+	shopMaxStock       = 100_000
 )
 
-type shopTypePolicy struct {
-	MaxVariants int
-	Orderable   bool
-	Version     int
+type shopProductPolicy struct {
+	MaxVariants    int
+	RequiresRegion bool
+	Version        int
 }
 
-// Purchase types describe checkout behavior. Categories describe where a
-// merchant wants the same type to appear in the storefront.
-var shopTypes = map[string]shopTypePolicy{
-	ShopTypeManualDigital:       {MaxVariants: 1, Orderable: true, Version: 1},
-	ShopTypeSubscriptionPreview: {MaxVariants: 16, Version: 1},
+var shopProductTypes = map[string]shopProductPolicy{
+	ShopProductOpenAI: {MaxVariants: 16, RequiresRegion: true, Version: 1},
+	ShopProductGemini: {MaxVariants: 1, Version: 1},
 }
 
 var (
@@ -37,17 +38,17 @@ var (
 	ErrShopStock       = errors.New("shop stock unavailable")
 	ErrShopConflict    = errors.New("shop state conflict")
 	ErrShopPayment     = errors.New("shop payment mismatch")
+	ErrShopRegion      = errors.New("missing shop region")
 )
 
 type ShopProduct struct {
-	Id          int           `json:"id"`
-	Kind        string        `json:"kind" gorm:"type:varchar(32);not null"`
-	Category    string        `json:"category" gorm:"type:varchar(40);not null"`
-	Name        string        `json:"name" gorm:"type:varchar(100);not null"`
-	Description string        `json:"description" gorm:"type:text;not null"`
-	Listed      bool          `json:"listed" gorm:"index;not null"`
-	Orderable   bool          `json:"orderable" gorm:"-"`
-	Variants    []ShopVariant `json:"variants" gorm:"foreignKey:ProductId"`
+	Id             int           `json:"id"`
+	ProductType    string        `json:"product_type" gorm:"type:varchar(32);not null"`
+	DeliveryMethod string        `json:"delivery_method" gorm:"type:varchar(40);not null"`
+	Name           string        `json:"name" gorm:"type:varchar(100);not null"`
+	Description    string        `json:"description" gorm:"type:text;not null"`
+	Listed         bool          `json:"listed" gorm:"index;not null"`
+	Variants       []ShopVariant `json:"variants" gorm:"foreignKey:ProductId"`
 }
 
 type ShopVariant struct {
@@ -63,12 +64,12 @@ type ShopVariant struct {
 }
 
 type ShopProductInput struct {
-	Kind        string             `json:"kind"`
-	Category    string             `json:"category"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	Listed      bool               `json:"listed"`
-	Variants    []ShopVariantInput `json:"variants"`
+	ProductType    string             `json:"product_type"`
+	DeliveryMethod string             `json:"delivery_method"`
+	Name           string             `json:"name"`
+	Description    string             `json:"description"`
+	Listed         bool               `json:"listed"`
+	Variants       []ShopVariantInput `json:"variants"`
 }
 
 type ShopVariantInput struct {
@@ -82,15 +83,14 @@ type ShopVariantInput struct {
 }
 
 func validateShopProduct(input *ShopProductInput) error {
-	policy, ok := shopTypes[input.Kind]
-	if !ok || len(input.Variants) == 0 || len(input.Variants) > policy.MaxVariants {
+	policy, ok := shopProductTypes[input.ProductType]
+	if !ok || input.DeliveryMethod != ShopDeliveryManual ||
+		len(input.Variants) == 0 || len(input.Variants) > policy.MaxVariants {
 		return ErrShopInput
 	}
-	input.Category = strings.TrimSpace(input.Category)
 	input.Name = strings.TrimSpace(input.Name)
 	input.Description = strings.TrimSpace(input.Description)
-	if input.Category == "" || utf8.RuneCountInString(input.Category) > 40 ||
-		input.Name == "" || utf8.RuneCountInString(input.Name) > 100 ||
+	if input.Name == "" || utf8.RuneCountInString(input.Name) > 100 ||
 		utf8.RuneCountInString(input.Description) > 2_000 {
 		return ErrShopInput
 	}
@@ -101,9 +101,11 @@ func validateShopProduct(input *ShopProductInput) error {
 		variant.Label = strings.TrimSpace(variant.Label)
 		if variant.Id < 0 || (variant.Id > 0 && ids[variant.Id]) ||
 			utf8.RuneCountInString(variant.Label) > 80 || variant.PriceMinor < 1 || variant.PriceMinor > ShopMaxPriceMinor ||
-			(variant.Stock != nil && (*variant.Stock < 0 || *variant.Stock > shopMaxStock)) ||
-			(len(input.Variants) > 1 && variant.Label == "") {
+			(variant.Stock != nil && (*variant.Stock < 0 || *variant.Stock > shopMaxStock)) {
 			return ErrShopInput
+		}
+		if policy.RequiresRegion && variant.Label == "" {
+			return ErrShopRegion
 		}
 		label := strings.ToLower(variant.Label)
 		if labels[label] {
@@ -115,17 +117,16 @@ func validateShopProduct(input *ShopProductInput) error {
 	return nil
 }
 
-// SaveShopProduct updates the publication and variants in one transaction.
-// Variant IDs are retained so earlier reservations can still settle.
+// SaveShopProduct saves pricing and product details. Existing products' listing
+// status is set separately. Variant IDs are retained for order reservations.
 func SaveShopProduct(ctx context.Context, id int, input ShopProductInput) (*ShopProduct, error) {
 	if err := validateShopProduct(&input); err != nil {
 		return nil, err
 	}
 	product := ShopProduct{
-		Id: id, Kind: input.Kind, Category: input.Category, Name: input.Name,
+		Id: id, ProductType: input.ProductType, DeliveryMethod: input.DeliveryMethod, Name: input.Name,
 		Description: input.Description, Listed: input.Listed,
-		Orderable: shopTypes[input.Kind].Orderable,
-		Variants:  make([]ShopVariant, 0, len(input.Variants)),
+		Variants: make([]ShopVariant, 0, len(input.Variants)),
 	}
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var existing []ShopVariant
@@ -138,13 +139,14 @@ func SaveShopProduct(ctx context.Context, id int, input ShopProductInput) (*Shop
 			if err := lockForUpdate(tx).First(&previous, id).Error; err != nil {
 				return err
 			}
-			if previous.Kind != product.Kind {
+			if previous.ProductType != product.ProductType {
 				return ErrShopInput
 			}
+			product.Listed = previous.Listed
 			if err := lockForUpdate(tx).Where("product_id = ?", id).Order("id ASC").Find(&existing).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&product).Select("Category", "Name", "Description", "Listed").Updates(&product).Error; err != nil {
+			if err := tx.Model(&product).Select("DeliveryMethod", "Name", "Description").Updates(&product).Error; err != nil {
 				return err
 			}
 		}
@@ -201,10 +203,46 @@ func SaveShopProduct(ctx context.Context, id int, input ShopProductInput) (*Shop
 	return &product, err
 }
 
-func ListShopProducts(ctx context.Context, public bool, page *common.PageInfo) ([]ShopProduct, int64, error) {
+func SetShopProductListing(ctx context.Context, id int, listed bool) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var product ShopProduct
+		if err := lockForUpdate(tx).First(&product, id).Error; err != nil {
+			return err
+		}
+		if product.Listed == listed {
+			return nil
+		}
+		if listed {
+			policy, ok := shopProductTypes[product.ProductType]
+			if !ok || product.DeliveryMethod != ShopDeliveryManual {
+				return ErrShopInput
+			}
+			if policy.RequiresRegion {
+				var incomplete int64
+				if err := tx.Model(&ShopVariant{}).
+					Where("product_id = ? AND label = ?", id, "").Count(&incomplete).Error; err != nil {
+					return err
+				}
+				if incomplete > 0 {
+					return ErrShopRegion
+				}
+			}
+		}
+		return tx.Model(&product).Update("listed", listed).Error
+	})
+}
+
+func ListShopProducts(ctx context.Context, public bool, productType string, page *common.PageInfo) ([]ShopProduct, int64, error) {
 	db := DB.WithContext(ctx).Model(&ShopProduct{})
 	if public {
-		db = db.Where("listed = ?", true)
+		db = db.Where("listed = ? AND product_type IN ? AND delivery_method = ?",
+			true, slices.Sorted(maps.Keys(shopProductTypes)), ShopDeliveryManual)
+	}
+	if productType != "" {
+		if _, ok := shopProductTypes[productType]; !ok {
+			return nil, 0, ErrShopInput
+		}
+		db = db.Where("product_type = ?", productType)
 	}
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
@@ -224,9 +262,8 @@ func ListShopProducts(ctx context.Context, public bool, page *common.PageInfo) (
 		return nil, 0, err
 	}
 	var finiteIDs []int
-	for i := range products {
-		products[i].Orderable = shopTypes[products[i].Kind].Orderable
-		for _, variant := range products[i].Variants {
+	for _, product := range products {
+		for _, variant := range product.Variants {
 			if variant.Stock != nil {
 				finiteIDs = append(finiteIDs, variant.Id)
 			}

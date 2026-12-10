@@ -17,36 +17,62 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 import { ShopAdminOrders } from './admin/orders'
-import { ShopAdminProducts } from './admin/products'
+import { ShopProductEditor } from './admin/product-editor'
+import { ShopAdminProducts, ShopProductActions } from './admin/products'
+import type { ShopProduct, ShopProductType } from './types'
 
 export function ShopAdmin() {
   const { t } = useTranslation()
+  const [tab, setTab] = useState('orders')
+  const [filter, setFilter] = useState<ShopProductType | ''>('')
+  const [editor, setEditor] = useState<ShopProduct | 'new'>()
+
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>{t('Shop Management')}</SectionPageLayout.Title>
       <SectionPageLayout.Content>
-        <Tabs defaultValue='orders' className='gap-4'>
-          <TabsList className='min-h-10'>
-            <TabsTrigger value='orders' className='px-4'>
-              {t('Orders')}
-            </TabsTrigger>
-            <TabsTrigger value='products' className='px-4'>
-              {t('Products')}
-            </TabsTrigger>
-          </TabsList>
+        <Tabs value={tab} onValueChange={setTab} className='gap-4'>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <TabsList>
+              <TabsTrigger value='orders' className='px-3'>
+                {t('Orders')}
+              </TabsTrigger>
+              <TabsTrigger value='products' className='px-3'>
+                {t('Shop products')}
+              </TabsTrigger>
+            </TabsList>
+            {tab === 'products' && (
+              <ShopProductActions
+                filter={filter}
+                onFilter={setFilter}
+                onAdd={() => setEditor('new')}
+              />
+            )}
+          </div>
           <TabsContent value='orders'>
             <ShopAdminOrders />
           </TabsContent>
           <TabsContent value='products'>
-            <ShopAdminProducts />
+            <ShopAdminProducts
+              key={filter}
+              filter={filter}
+              onEdit={setEditor}
+            />
           </TabsContent>
         </Tabs>
+        {editor && (
+          <ShopProductEditor
+            product={editor === 'new' ? undefined : editor}
+            onClose={() => setEditor(undefined)}
+          />
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )

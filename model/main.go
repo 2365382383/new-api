@@ -353,6 +353,9 @@ func migrateDB() error {
 	if err := migrateUsageLogStatsIndex(DB); err != nil {
 		return err
 	}
+	if err := migrateShopProductTypes(DB); err != nil {
+		return fmt.Errorf("migrate shop product types: %w", err)
+	}
 
 	err := DB.AutoMigrate(
 		&Channel{},

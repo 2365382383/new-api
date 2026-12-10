@@ -46,14 +46,26 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatTimestamp } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { handleShopAdminOrder, listShopAdminOrders } from '../api'
+import {
+  getShopAdminOrder,
+  handleShopAdminOrder,
+  listShopAdminOrders,
+} from '../api'
 import { ShopOrderStatus, ShopPagination } from '../components/shop-state'
+import { shopProductTypes } from '../constants'
 import { formatShopPrice, shopOrderNumber } from '../lib'
 import type { ShopAdminAction, ShopAdminOrder } from '../types'
 
@@ -62,6 +74,7 @@ type NoteFields = z.infer<typeof noteSchema>
 
 function OrderHandlingDialog(props: {
   order: ShopAdminOrder
+  loadingDetails?: boolean
   onClose: () => void
   onHandled: (action: ShopAdminAction) => void
 }) {
@@ -88,8 +101,10 @@ function OrderHandlingDialog(props: {
         if (!open && !mutation.isPending && !confirm) props.onClose()
       }}
       title={order.product_name}
-      description={order.variant_label || order.category}
-      contentClassName='sm:max-w-lg'
+      description={
+        order.variant_label || t(shopProductTypes[order.product_type].labelKey)
+      }
+      contentClassName='sm:max-w-2xl'
     >
       <div className='space-y-4'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
@@ -142,6 +157,32 @@ function OrderHandlingDialog(props: {
             </div>
           )}
         </dl>
+        {props.loadingDetails && <LoadingState />}
+        {order.buyer_data?.session && (
+          <section className='space-y-2' aria-labelledby='shop-buyer-session'>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <h3 id='shop-buyer-session' className='text-sm font-semibold'>
+                {t('ChatGPT Session')}
+              </h3>
+              <CopyButton
+                value={order.buyer_data.session}
+                aria-label={t('Copy Session')}
+                variant='outline'
+                size='sm'
+              >
+                {t('Copy Session')}
+              </CopyButton>
+            </div>
+            <Textarea
+              value={order.buyer_data.session}
+              readOnly
+              rows={8}
+              spellCheck={false}
+              className='max-h-64 font-mono text-xs leading-relaxed'
+              aria-label={t('ChatGPT Session')}
+            />
+          </section>
+        )}
         {order.fulfillment_status === 'awaiting_work' &&
           order.payment_status === 'paid' && (
             <div className='flex justify-end'>
@@ -174,7 +215,7 @@ function OrderHandlingDialog(props: {
               />
               <FieldDescription>
                 {t(
-                  'The buyer can see these instructions. Keep account credentials out of the order.'
+                  'The buyer sees this delivery message and the same notification is sent by email.'
                 )}
               </FieldDescription>
               {form.formState.errors.note && (
@@ -247,6 +288,14 @@ export function ShopAdminOrders() {
   const session = useAuthStore((state) => state.auth.session?.sid)
   const [page, setPage] = useState(1)
   const [filter, setFilter] = useState('awaiting_work')
+  const statusOptions = [
+    { value: 'awaiting_work', label: t('Paid · Awaiting fulfillment') },
+    { value: 'processing', label: t('Preparing delivery') },
+    { value: 'delivered', label: t('Delivered') },
+    { value: 'awaiting_payment', label: t('Awaiting payment') },
+    { value: 'review', label: t('Payment needs review') },
+    { value: 'all', label: t('All orders') },
+  ]
   const [number, setNumber] = useState('')
   const [selected, setSelected] = useState<ShopAdminOrder>()
   const form = useForm<SearchFields>({
@@ -259,6 +308,12 @@ export function ShopAdminOrders() {
     queryFn: () => listShopAdminOrders(page, filter, number),
     gcTime: 0,
     refetchInterval: 30_000,
+  })
+  const selectedDetails = useQuery({
+    queryKey: ['shop-admin', session, 'order', selected?.order_no],
+    queryFn: () => getShopAdminOrder(selected?.order_no ?? ''),
+    enabled: !!selected,
+    gcTime: 0,
   })
   const columns: StaticDataTableColumn<ShopAdminOrder>[] = [
     {
@@ -324,34 +379,28 @@ export function ShopAdminOrders() {
             <FieldLabel htmlFor='shop-order-filter'>
               {t('Order status')}
             </FieldLabel>
-            <NativeSelect
-              id='shop-order-filter'
-              className='w-full [&_select]:min-h-10'
+            <Select
+              items={statusOptions}
               value={filter}
-              onChange={(event) => {
+              onValueChange={(value) => {
+                if (value === null) return
                 setPage(1)
-                setFilter(event.target.value)
+                setFilter(value)
               }}
             >
-              <NativeSelectOption value='awaiting_work'>
-                {t('Paid · Awaiting fulfillment')}
-              </NativeSelectOption>
-              <NativeSelectOption value='processing'>
-                {t('Preparing delivery')}
-              </NativeSelectOption>
-              <NativeSelectOption value='delivered'>
-                {t('Delivered')}
-              </NativeSelectOption>
-              <NativeSelectOption value='awaiting_payment'>
-                {t('Awaiting payment')}
-              </NativeSelectOption>
-              <NativeSelectOption value='review'>
-                {t('Payment needs review')}
-              </NativeSelectOption>
-              <NativeSelectOption value='all'>
-                {t('All orders')}
-              </NativeSelectOption>
-            </NativeSelect>
+              <SelectTrigger id='shop-order-filter' className='min-h-10 w-full'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align='start' alignItemWithTrigger={false}>
+                <SelectGroup>
+                  {statusOptions.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           </Field>
           <Field className='min-w-0'>
             <FieldLabel htmlFor='shop-admin-order-no'>
@@ -433,7 +482,8 @@ export function ShopAdminOrders() {
       )}
       {selected && (
         <OrderHandlingDialog
-          order={selected}
+          order={selectedDetails.data ?? selected}
+          loadingDetails={selectedDetails.isPending}
           onClose={() => setSelected(undefined)}
           onHandled={() => {
             setSelected(undefined)

@@ -30,6 +30,8 @@ func registerShopRoutes(api *gin.RouterGroup) {
 	admin.GET("/products", controller.GetShopAdminProducts)
 	admin.POST("/products", controller.SaveShopAdminProduct)
 	admin.PUT("/products/:id", controller.SaveShopAdminProduct)
+	admin.PATCH("/products/:id", controller.SetShopAdminProductListing)
 	admin.GET("/orders", controller.ListShopAdminOrders)
+	admin.GET("/orders/:order_no", controller.GetShopAdminOrder)
 	admin.POST("/orders/:order_no", controller.HandleShopAdminOrder)
 }
