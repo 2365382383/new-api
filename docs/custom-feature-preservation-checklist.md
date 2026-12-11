@@ -650,6 +650,10 @@
   `response.failed`、`response.error`、`error` 或失败状态事件不进入本地估算：有上游
   usage 只保留该 usage，没有 usage 按 0 token 结算；普通断流没有明确失败事件时仍沿用
   估算策略。
+- 必须保留：逐帧识别 Gemini SSE 的顶层 `error`。空候选、仅含输入用量的帧和心跳不算
+  生成内容。遇到上游错误且既没有生成内容也没有上游报告的输出用量时，走失败退款，
+  包括客户端断开后继续读取上游时遇到的错误。已产生的部分输出仍按既有用量规则结算，
+  流状态记为失败。HTTP 响应头已发送时，通过客户端协议的 SSE 错误结束，不重试该响应。
 - 必须保留：临时运营规则只作用于本地 `tokenkit.Count` 结果恰好为 1 的、没有明确失败
   事件的 Responses 估算值，按 `RelayInfo.RequestId` 的 CRC32 稳定映射到 30--90；request
   ID 为空使用 30。上游明确报告的 `output_tokens=1`、已有正值 usage、缓存字段、工具和
@@ -664,12 +668,17 @@
 - 当前位置：`relay/helper/stream_scanner.go`、`relay/helper/common.go`、
   `relay/common/stream_status.go`、`service/log_info_generate.go`、`common/init.go`、
   `constant/env.go`、`.env.example`、`relay/channel/openai/relay_responses.go`、
-  `relay/responses_websocket.go`、`service/responses_usage.go`、`service/text_quota.go`。
+  `relay/responses_websocket.go`、`service/responses_usage.go`、`service/text_quota.go`、
+  `relay/channel/gemini/relay-gemini.go`、`relay/channel/gemini/relay_responses.go`、
+  `controller/relay.go`。
 - 验证入口：`relay/helper/stream_scanner_test.go`、
   `relay/channel/openai/relay_responses_billing_test.go`、`service/responses_usage_test.go`、
   `controller/responses_websocket_test.go`、`service/text_quota_test.go`；至少覆盖
   client gone 后终态/EOF/drain 超时/空闲超时/read error/handler stop、`0` 秒关闭、
   终态优先、本地估算稳定范围以及真实上游 output=1 不改写。
+- Gemini 回归入口：`relay/channel/gemini/relay_gemini_usage_test.go`、
+  `relay/channel/gemini/relay_responses_test.go` 与 `controller/relay_stream_test.go` 覆盖
+  预备帧后报错、排空期间报错、部分输出后报错，以及钱包和令牌的预扣退款。
 - 数据/配置：仅使用既有 `CLIENT_GONE_DRAIN_TIMEOUT` 环境变量和日志 `stream_status`；
   不新增表或字段，不改变预扣/结算接口。临时估算是运营兜底，待上游终态 usage 对账
   修复后删除 helper、测试和本保护项中的临时分支。

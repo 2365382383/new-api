@@ -16,16 +16,21 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestRelayKeepAliveDuringImagePreparation(t *testing.T) {
@@ -299,6 +304,110 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGeminiSSEFailureAfterPreliminaryFrameRefundsWallet(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	user, token := setupResponsesWSRequestTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.DB.Model(user).Update("setting", `{"billing_preference":"wallet_only"}`).Error)
+
+	previousTimeout, previousLog, previousBatch, previousRetries := constant.StreamingTimeout, constant.ErrorLogEnabled, common.BatchUpdateEnabled, common.RetryTimes
+	constant.StreamingTimeout, constant.ErrorLogEnabled, common.BatchUpdateEnabled = 30, true, false
+	common.RetryTimes = 1
+	quotaSetting := operation_setting.GetQuotaSetting()
+	previousTrust, previousMultiplier := quotaSetting.TrustQuotaUSD, quotaSetting.PreConsumeMultiplier
+	quotaSetting.TrustQuotaUSD, quotaSetting.PreConsumeMultiplier = 0, 1
+	settings := operation_setting.GetGeneralSetting()
+	previousPing := settings.PingIntervalEnabled
+	settings.PingIntervalEnabled = false
+	saved := make(map[string]string)
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		switch key {
+		case "billing_setting.billing_mode", "billing_setting.billing_expr", "perf_metrics_setting.enabled":
+			saved[key] = value
+		}
+		return nil
+	}))
+	t.Cleanup(func() {
+		constant.StreamingTimeout, constant.ErrorLogEnabled, common.BatchUpdateEnabled = previousTimeout, previousLog, previousBatch
+		common.RetryTimes = previousRetries
+		quotaSetting.TrustQuotaUSD, quotaSetting.PreConsumeMultiplier = previousTrust, previousMultiplier
+		settings.PingIntervalEnabled = previousPing
+		require.NoError(t, config.GlobalConfig.LoadFromDB(saved))
+	})
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"gemini-test":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"gemini-test":"tier(\"request\", fixed(0.0001))"}`,
+		"perf_metrics_setting.enabled": "false",
+	}))
+
+	var upstreamAttempts atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamAttempts.Add(1)
+		var reservedUser model.User
+		var reservedToken model.Token
+		assert.NoError(t, model.DB.First(&reservedUser, user.Id).Error)
+		assert.NoError(t, model.DB.First(&reservedToken, token.Id).Error)
+		assert.Less(t, reservedUser.Quota, user.Quota)
+		assert.Less(t, reservedToken.RemainQuota, token.RemainQuota)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"candidates\":[]}\n\ndata: {\"error\":{\"code\":502,\"message\":\"Upstream unavailable\",\"status\":\"INTERNAL\"}}\n\n")
+	}))
+	t.Cleanup(upstream.Close)
+	selected := &model.Channel{Name: "gemini-stream-error", Type: constant.ChannelTypeGemini, Key: "upstream-test", Status: common.ChannelStatusEnabled, Models: "gemini-test", Group: user.Group, BaseURL: &upstream.URL}
+	require.NoError(t, model.DB.Create(selected).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{ChannelId: selected.Id, Model: "gemini-test", Group: user.Group, Enabled: true}).Error)
+	refundUpdates := make(chan struct{}, 1)
+	require.NoError(t, model.DB.Callback().Update().After("gorm:commit_or_rollback_transaction").Register("gemini-stream-refund", func(tx *gorm.DB) {
+		if tx.Error == nil && tx.Statement.Table == "tokens" {
+			select {
+			case refundUpdates <- struct{}{}:
+			default:
+			}
+		}
+	}))
+	service.InitHttpClient()
+	engine := gin.New()
+	engine.POST("/v1beta/models/*path", middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
+		c.Set(common.RequestIdKey, "gemini-stream-error-refund")
+		Relay(c, types.RelayFormatGemini)
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-test:streamGenerateContent?alt=sse", strings.NewReader(`{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer sk-"+token.Key)
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, request)
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), `"code":502`)
+	assert.Contains(t, recorder.Body.String(), "Upstream unavailable")
+	assert.Equal(t, int32(1), upstreamAttempts.Load())
+
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	for {
+		var updated model.Token
+		require.NoError(t, model.DB.First(&updated, token.Id).Error)
+		if updated.RemainQuota == token.RemainQuota && updated.UsedQuota == token.UsedQuota {
+			break
+		}
+		select {
+		case <-refundUpdates:
+		case <-deadline.C:
+			t.Fatal("upstream failure did not refund token reservation")
+		}
+	}
+	var updatedUser model.User
+	require.NoError(t, model.DB.First(&updatedUser, user.Id).Error)
+	assert.Equal(t, user.Quota, updatedUser.Quota)
+	assert.Equal(t, user.UsedQuota, updatedUser.UsedQuota)
+	var requestLogs []model.Log
+	require.NoError(t, model.LOG_DB.Where("request_id = ?", "gemini-stream-error-refund").Find(&requestLogs).Error)
+	require.Len(t, requestLogs, 1)
+	assert.Equal(t, model.LogTypeError, requestLogs[0].Type)
+	assert.Zero(t, requestLogs[0].Quota)
+	assert.Contains(t, requestLogs[0].Content, "status_code=502, Upstream unavailable")
 }
 
 func TestStreamKeepAliveCancellation(t *testing.T) {

@@ -310,6 +310,28 @@ func ObjectData(c *gin.Context, object any) error {
 	return StringData(c, string(jsonData))
 }
 
+// WriteStreamError reports a terminal error after an SSE response has started.
+func WriteStreamError(c *gin.Context, format types.RelayFormat, apiErr *types.NewAPIError) {
+	upstreamURLs := common.UpstreamAddresses(c)
+	if format == types.RelayFormatClaude {
+		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiErr.ToClaudeError(upstreamURLs...)})
+		return
+	}
+	apiError := apiErr.ToOpenAIError(upstreamURLs...)
+	switch format {
+	case types.RelayFormatGemini:
+		_ = ObjectData(c, gin.H{"error": gin.H{"code": apiErr.StatusCode, "message": apiError.Message, "status": apiError.Type}})
+	case types.RelayFormatOpenAIResponses:
+		event := dto.ResponsesStreamResponse{Type: "error", Code: string(apiErr.GetErrorCode()), Message: apiError.Message, Param: apiError.Param}
+		if data, err := common.Marshal(event); err == nil {
+			_ = ResponseChunkData(c, event, string(data))
+		}
+	default:
+		_ = ObjectData(c, gin.H{"error": apiError})
+		Done(c)
+	}
+}
+
 func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
 }

@@ -219,30 +219,47 @@ func TestGeminiResponsesStreamHandlerErrorFrame(t *testing.T) {
 		name           string
 		body           string
 		wantStatusCode int
+		started        bool
 		wantCompletion int
 	}{
 		{name: "error frame first", body: errorFrame, wantStatusCode: http.StatusServiceUnavailable},
+		{name: "error frame after created event", body: "data: {}\n" + errorFrame, wantStatusCode: http.StatusServiceUnavailable, started: true},
 		{name: "error frame after content", body: textFrame + errorFrame, wantCompletion: 5},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 			info := newGeminiResponsesRelayInfo(true)
 
 			usage, newAPIError := GeminiResponsesStreamHandler(c, info, &http.Response{
 				Body: io.NopCloser(strings.NewReader(tt.body)),
 			})
+			assert.True(t, info.StreamStatus.ResponseFailed())
 
 			if tt.wantStatusCode != 0 {
 				require.NotNil(t, newAPIError)
 				assert.Equal(t, tt.wantStatusCode, newAPIError.StatusCode)
-				assert.False(t, c.Writer.Written())
+				assert.Nil(t, usage)
+				assert.Equal(t, tt.started, c.Writer.Written())
+				assert.Equal(t, tt.started, types.IsSkipRetryError(newAPIError))
+				assert.Equal(t, tt.started, common.GetContextKeyBool(c, constant.ContextKeyResponseErrorSent))
+				if tt.started {
+					assert.Contains(t, recorder.Body.String(), "event: response.failed")
+					assert.Contains(t, recorder.Body.String(), `"code":"503"`)
+					assert.NotContains(t, recorder.Body.String(), "event: response.completed")
+				} else {
+					assert.Empty(t, recorder.Body.String())
+				}
 				return
 			}
 			require.Nil(t, newAPIError)
 			require.NotNil(t, usage)
 			assert.Equal(t, tt.wantCompletion, usage.CompletionTokens)
+			assert.Contains(t, recorder.Body.String(), "event: response.failed")
+			assert.Contains(t, recorder.Body.String(), `"code":"503"`)
+			assert.NotContains(t, recorder.Body.String(), "event: response.completed")
 		})
 	}
 }

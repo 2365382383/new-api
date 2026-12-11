@@ -110,8 +110,8 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		info.SendResponseCount++
 		return true
 	}
-	failResponsesStream := func(err error) bool {
-		failureResults, handled := state.FailResponsesStream("server_error", err.Error(), "")
+	failResponsesStream := func(code, message string) bool {
+		failureResults, handled := state.FailResponsesStream(code, message, "")
 		if !handled {
 			return false
 		}
@@ -130,7 +130,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	sendChunk := func(chunk *dto.GeminiChatResponse) bool {
 		results, err := service.ConvertStreamResponseChunk(c, info, state, chunk)
 		if err != nil {
-			if failResponsesStream(err) {
+			if failResponsesStream("server_error", err.Error()) {
 				return false
 			}
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
@@ -154,19 +154,35 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		return sendChunk(geminiResponse)
 	})
 	if streamAPIError != nil {
+		if info.StreamStatus.ResponseFailed() {
+			errorCode := string(streamAPIError.GetErrorCode())
+			errorMessage := streamAPIError.MaskSensitiveError(common.UpstreamAddresses(c)...)
+			if usage == nil {
+				if c.Writer.Written() && !isGeminiDownstreamStop(c, info) {
+					if failResponsesStream(errorCode, errorMessage) && streamErr == nil {
+						common.SetContextKey(c, constant.ContextKeyResponseErrorSent, true)
+					}
+				}
+				return nil, streamAPIError
+			}
+			recordGeminiPartialStreamError(c, info, streamAPIError)
+			state.SetUsage(usage)
+			failResponsesStream(errorCode, errorMessage)
+			return usage, nil
+		}
 		// Nothing reached the client yet: return the error instead of a
 		// response.failed event, so the request is not billed.
 		if info.SendResponseCount == 0 {
 			return usage, streamAPIError
 		}
-		if failResponsesStream(streamAPIError) && streamErr == nil {
+		if failResponsesStream("server_error", streamAPIError.Error()) && streamErr == nil {
 			return usage, nil
 		}
 		return usage, streamAPIError
 	}
 	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
 		if info.StreamStatus.EndReason != relaycommon.StreamEndReasonClientGone {
-			failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
+			failResponsesStream("server_error", fmt.Sprintf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
 		}
 		return usage, nil
 	}
@@ -191,7 +207,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	}
 	finalResults, err := service.FinalizeStreamResponse(c, info, state)
 	if err != nil {
-		if failResponsesStream(err) {
+		if failResponsesStream("server_error", err.Error()) {
 			return usage, streamErr
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)

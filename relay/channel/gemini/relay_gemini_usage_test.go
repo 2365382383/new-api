@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/tokenkit"
@@ -737,10 +739,7 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 			var apiErr *types.NewAPIError
 			if tt.stream {
 				body := "data: " + strings.Join(tt.frames, "\ndata: ") + "\ndata: [DONE]\n"
-				// Count frames as sent, like the real handlers, so an error frame
-				// after audio chunks keeps the audio usage.
 				_, apiErr = geminiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))}, func(string, *dto.GeminiChatResponse) bool {
-					info.SendResponseCount++
 					return true
 				})
 			} else {
@@ -758,10 +757,6 @@ func TestGeminiHandlersCountGroundingQueries(t *testing.T) {
 	}
 }
 
-// An upstream that fails after its 200 headers writes {"error":{...}} into
-// the stream. Before the client received anything, the handler returns the
-// upstream error (so the request is not billed and may retry); after content,
-// the stream keeps its usage.
 func TestGeminiTextGenerationStreamHandlerErrorFrame(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	oldStreamingTimeout := constant.StreamingTimeout
@@ -771,14 +766,21 @@ func TestGeminiTextGenerationStreamHandlerErrorFrame(t *testing.T) {
 	})
 
 	errorFrame := `data: {"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}` + "\n"
+	rateLimitFrame := `data: {"error":{"code":429,"message":"Upstream rate limit exceeded","status":"RESOURCE_EXHAUSTED"}}` + "\n"
+	emptyCandidateFrame := `data: {"candidates":[{"content":{"role":"model","parts":[]}}]}` + "\n"
 	textFrame := `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]},"index":0}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15}}` + "\n"
+	toolFrame := `data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"query":"test"}}}]}}]}` + "\n"
+	mediaFrame := `data: {"candidates":[{"content":{"role":"model","parts":[{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}}]}` + "\n"
 
 	tests := []struct {
-		name           string
-		body           string
-		wantStatusCode int
-		wantMessage    string
-		wantCompletion int
+		name             string
+		body             string
+		wantStatusCode   int
+		wantMessage      string
+		started          bool
+		previousFrames   int
+		wantPromptTokens int
+		wantCompletion   int
 	}{
 		{
 			name:           "error frame first",
@@ -793,9 +795,52 @@ func TestGeminiTextGenerationStreamHandlerErrorFrame(t *testing.T) {
 			wantMessage:    "stream ended before the final frame",
 		},
 		{
-			name:           "error frame after content",
-			body:           textFrame + errorFrame,
-			wantCompletion: 5,
+			name:           "prompt usage frame before error",
+			body:           `data: {"usageMetadata":{"promptTokenCount":10,"totalTokenCount":10}}` + "\n" + errorFrame,
+			wantStatusCode: http.StatusServiceUnavailable,
+			wantMessage:    "This model is currently experiencing high demand.",
+			started:        true,
+		},
+		{
+			name:           "empty candidate frame before rate limit",
+			body:           emptyCandidateFrame + rateLimitFrame,
+			wantStatusCode: http.StatusTooManyRequests,
+			wantMessage:    "Upstream rate limit exceeded",
+			started:        true,
+		},
+		{
+			name:           "error with empty usage metadata",
+			body:           `data: {"error":{"code":502,"message":"Upstream unavailable"},"usageMetadata":{}}` + "\n",
+			wantStatusCode: http.StatusBadGateway,
+			wantMessage:    "Upstream unavailable",
+		},
+		{
+			name:             "error frame after content",
+			body:             textFrame + errorFrame,
+			wantPromptTokens: 10,
+			wantCompletion:   5,
+		},
+		{
+			name:             "error after tool call",
+			body:             toolFrame + errorFrame,
+			wantPromptTokens: 10,
+			wantCompletion:   tokenkit.Estimate("gemini-3-flash-preview", `lookup{"query":"test"}`),
+		},
+		{
+			name:             "error after image data",
+			body:             mediaFrame + errorFrame,
+			wantPromptTokens: 10,
+			wantCompletion:   1400,
+		},
+		{
+			name:             "error frame reports output usage without a text delta",
+			body:             `data: {"error":{"code":503,"message":"This model is currently experiencing high demand."},"usageMetadata":{"promptTokenCount":10,"thoughtsTokenCount":3,"totalTokenCount":13}}` + "\n",
+			wantPromptTokens: 10,
+			wantCompletion:   3,
+		},
+		{
+			name:           "empty retry does not use earlier attempt's frames",
+			previousFrames: 1,
 		},
 	}
 	for _, tt := range tests {
@@ -804,28 +849,67 @@ func TestGeminiTextGenerationStreamHandlerErrorFrame(t *testing.T) {
 			c, _ := gin.CreateTestContext(recorder)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-3-flash-preview:streamGenerateContent", nil)
 			info := &relaycommon.RelayInfo{
+				RelayFormat:     types.RelayFormatGemini,
+				DisablePing:     true,
 				OriginModelName: "gemini-3-flash-preview",
 				ChannelMeta: &relaycommon.ChannelMeta{
 					UpstreamModelName: "gemini-3-flash-preview",
 				},
 			}
 			info.SetEstimatePromptTokens(10)
+			info.ReceivedResponseCount = tt.previousFrames
 			resp := &http.Response{Body: io.NopCloser(strings.NewReader(tt.body))}
 
 			usage, newAPIError := GeminiTextGenerationStreamHandler(c, info, resp)
+			assert.Equal(t, tt.previousFrames == 0, info.StreamStatus.ResponseFailed())
 
 			if tt.wantStatusCode == 0 {
 				require.Nil(t, newAPIError)
 				require.NotNil(t, usage)
+				assert.Equal(t, tt.wantPromptTokens, usage.PromptTokens)
 				assert.Equal(t, tt.wantCompletion, usage.CompletionTokens)
+				if tt.previousFrames != 0 {
+					assert.Empty(t, recorder.Body.String())
+					return
+				}
+				assert.Contains(t, recorder.Body.String(), `"code":503`)
+				assert.Contains(t, recorder.Body.String(), "This model is currently experiencing high demand.")
 				return
 			}
 			require.NotNil(t, newAPIError)
 			assert.Equal(t, tt.wantStatusCode, newAPIError.StatusCode)
 			assert.Equal(t, tt.wantMessage, newAPIError.Error())
-			assert.Zero(t, info.SendResponseCount)
-			assert.False(t, c.Writer.Written())
-			assert.Empty(t, recorder.Body.String())
+			assert.Nil(t, usage)
+			assert.Equal(t, tt.started, c.Writer.Written())
+			assert.Equal(t, tt.started, types.IsSkipRetryError(newAPIError))
+			assert.NotContains(t, recorder.Body.String(), tt.wantMessage)
 		})
 	}
+
+	t.Run("error received during client disconnect drain", func(t *testing.T) {
+		previousDrainTimeout := constant.ClientGoneDrainTimeout
+		constant.ClientGoneDrainTimeout = 30
+		t.Cleanup(func() { constant.ClientGoneDrainTimeout = previousDrainTimeout })
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/stream", nil).WithContext(ctx)
+		info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-test"}}
+		info.SetEstimatePromptTokens(10)
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(emptyCandidateFrame + rateLimitFrame))}
+		usage, apiErr := geminiStreamHandler(c, info, resp, func(data string, _ *dto.GeminiChatResponse) bool {
+			if !assert.NoError(t, helper.StringData(c, data)) {
+				return false
+			}
+			cancel()
+			return true
+		})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.Nil(t, usage)
+		assert.True(t, info.StreamStatus.ResponseFailed())
+		assert.NotContains(t, recorder.Body.String(), "Upstream rate limit exceeded")
+	})
 }

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -208,30 +209,35 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 }
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
-	var usage = &dto.Usage{}
 	var imageCount int
-	var hasBillableUsageMetadata bool
 	var streamErr error
 	var upstreamErr *types.NewAPIError
+	var hasGeneratedOutput bool
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	var grounding geminiGroundingCounter
 	responseText := strings.Builder{}
+	receivedBefore := info.ReceivedResponseCount
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var geminiResponse dto.GeminiChatResponse
+		upstreamErr = geminiStreamErrorFrame(c, data)
 		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
+			if upstreamErr != nil {
+				sr.Stop(upstreamErr)
+				return
+			}
 			streamErr = fmt.Errorf("unmarshal Gemini stream response: %w", err)
 			sr.Stop(streamErr)
 			return
 		}
 
-		// An error frame before anything reached the client fails the request
-		// with the upstream error instead of settling an empty answer.
-		if info.SendResponseCount == 0 {
-			if upstreamErr = geminiStreamErrorFrame(data, &geminiResponse); upstreamErr != nil {
-				sr.Stop(upstreamErr)
-				return
-			}
+		// An error frame may also carry the final usage for output already generated.
+		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
+			accumulatedUsageMetadata = dto.MergeGeminiUsageMetadataNonZero(accumulatedUsageMetadata, metadata)
+		}
+		if upstreamErr != nil {
+			sr.Stop(upstreamErr)
+			return
 		}
 
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
@@ -255,23 +261,18 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		grounding.commit(info)
 		countGeminiBillableFunctionCalls(info, &geminiResponse)
 
-		// 统计图片数量
 		for _, candidate := range geminiResponse.Candidates {
 			for _, part := range candidate.Content.Parts {
-				if part.InlineData != nil && part.InlineData.MimeType != "" {
+				hasInlineData := part.InlineData != nil && strings.TrimSpace(part.InlineData.Data) != ""
+				if hasInlineData && part.InlineData.MimeType != "" {
 					imageCount++
+				}
+				if !hasGeneratedOutput && (hasInlineData || geminiPartHasOutput(part)) {
+					hasGeneratedOutput = true
 				}
 			}
 		}
 		responseText.WriteString(geminiResponseUsageText(&geminiResponse))
-
-		// 更新使用量统计
-		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
-			accumulatedUsageMetadata = dto.MergeGeminiUsageMetadataNonZero(accumulatedUsageMetadata, metadata)
-			mappedUsage := buildUsageFromGeminiMetadata(accumulatedUsageMetadata, info.GetEstimatePromptTokens())
-			*usage = mappedUsage
-			hasBillableUsageMetadata = true
-		}
 
 		if !callback(data, &geminiResponse) {
 			if isGeminiDownstreamStop(c, info) {
@@ -284,15 +285,20 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	})
 	info.StreamStatus.RequireTerminal()
 
-	if upstreamErr != nil {
-		return &dto.Usage{}, upstreamErr
+	if upstreamErr != nil && !hasGeneratedOutput && !geminiReportedOutput(accumulatedUsageMetadata) {
+		// Preliminary frames can commit HTTP headers without producing any
+		// output. Return the error for refund and keep the existing response.
+		if c.Writer.Written() || isGeminiDownstreamStop(c, info) {
+			types.ErrOptionWithSkipRetry()(upstreamErr)
+			common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+		}
+		return nil, upstreamErr
 	}
 
-	if !hasBillableUsageMetadata {
-		if info.ReceivedResponseCount > 0 {
+	usage := &dto.Usage{}
+	if accumulatedUsageMetadata == nil {
+		if info.ReceivedResponseCount > receivedBefore {
 			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		} else {
-			usage = &dto.Usage{}
 		}
 		if imageCount != 0 && usage.CompletionTokens == 0 {
 			usage.CompletionTokens = imageCount * 1400
@@ -301,9 +307,13 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 		attachEstimatedGeminiBillingUsage(usage)
 	} else {
+		*usage = buildUsageFromGeminiMetadata(accumulatedUsageMetadata, info.GetEstimatePromptTokens())
 		patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), imageCount)
 	}
 
+	if upstreamErr != nil {
+		return usage, upstreamErr
+	}
 	if streamErr != nil {
 		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -314,27 +324,82 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	return usage, nil
 }
 
-// geminiStreamErrorFrame returns the error that an upstream writes into its
-// 200 stream as a frame holding only {"error":{...}}, or nil for any other
-// frame. The status comes from error.code, or 502 when that is not an HTTP
-// error status.
-func geminiStreamErrorFrame(data string, response *dto.GeminiChatResponse) *types.NewAPIError {
-	if len(response.Candidates) > 0 || response.PromptFeedback != nil || response.GetUsageMetadata() != nil {
-		return nil
-	}
-	var errResponse dto.GeneralErrorResponse
-	if err := common.UnmarshalJsonStr(data, &errResponse); err != nil || common.GetJsonType(errResponse.Error) != "object" {
-		return nil
-	}
-	openAIError := errResponse.TryToOpenAIError()
-	if openAIError == nil {
+// geminiStreamErrorFrame reads the top-level error object in Gemini SSE.
+func geminiStreamErrorFrame(c *gin.Context, data string) *types.NewAPIError {
+	upstream := ojson.Get(data, "error")
+	if !upstream.IsObject() {
 		return nil
 	}
 	statusCode := http.StatusBadGateway
-	if code := ojson.Get(data, "error.code"); code.Type == ojson.Number && code.Int() >= 400 && code.Int() <= 599 {
-		statusCode = int(code.Int())
+	upstreamCode := upstream.Get("code")
+	var errorCode any = statusCode
+	if code, err := strconv.Atoi(upstreamCode.String()); err == nil && code >= 400 && code <= 599 {
+		statusCode = code
+		errorCode = code
+	} else if upstreamCode.Str != "" && !strings.HasPrefix(upstreamCode.Str, "channel:") {
+		errorCode = upstreamCode.Str
 	}
-	return types.WithOpenAIError(*openAIError, statusCode)
+	message := strings.TrimSpace(upstream.Get("message").Str)
+	if message == "" {
+		message = http.StatusText(statusCode)
+		if message == "" {
+			message = http.StatusText(http.StatusBadGateway)
+		}
+	}
+	errorType := upstream.Get("status").Str
+	if errorType == "" {
+		errorType = upstream.Get("type").Str
+	}
+	return types.WithOpenAIError(types.OpenAIError{
+		Code:    errorCode,
+		Type:    errorType,
+		Message: common.MaskSensitiveInfo(message, common.UpstreamAddresses(c)...),
+	}, statusCode)
+}
+
+func geminiReportedOutput(metadata *dto.GeminiUsageMetadata) bool {
+	return metadata != nil && (metadata.CandidatesTokenCount > 0 || metadata.ThoughtsTokenCount > 0 ||
+		slices.ContainsFunc(metadata.CandidatesTokensDetails, func(detail dto.GeminiPromptTokensDetails) bool {
+			return detail.TokenCount > 0
+		}))
+}
+
+func geminiPartHasOutput(part dto.GeminiPart) bool {
+	switch {
+	case strings.TrimSpace(part.Text) != "":
+		return true
+	case part.FunctionCall != nil:
+		call := part.FunctionCall
+		return call.FunctionName != "" || len(call.PartialArgs) != 0
+	case part.FileData != nil:
+		return part.FileData.FileUri != ""
+	case part.ExecutableCode != nil:
+		return part.ExecutableCode.Code != ""
+	case part.CodeExecutionResult != nil:
+		return part.CodeExecutionResult.Outcome != "" || part.CodeExecutionResult.Output != ""
+	case part.FunctionResponse != nil:
+		return part.FunctionResponse.Name != ""
+	default:
+		return false
+	}
+}
+
+func recordGeminiPartialStreamError(c *gin.Context, info *relaycommon.RelayInfo, apiErr *types.NewAPIError) {
+	common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	service.ResetStatusCode(apiErr, c.GetString("status_code_mapping"))
+	service.RecordRelayErrorLog(c, info.GetChannelID(), apiErr, info)
+	if !c.Writer.Written() {
+		c.Status(apiErr.StatusCode)
+	}
+}
+
+func finishGeminiStreamError(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, apiErr *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
+	if apiErr == nil || usage == nil || !info.StreamStatus.ResponseFailed() {
+		return usage, apiErr
+	}
+	recordGeminiPartialStreamError(c, info, apiErr)
+	helper.WriteStreamError(c, info.RelayFormat, apiErr)
+	return usage, nil
 }
 
 func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
@@ -437,7 +502,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	})
 
 	if err != nil {
-		return usage, err
+		return finishGeminiStreamError(c, info, usage, err)
 	}
 
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
