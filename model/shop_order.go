@@ -21,12 +21,13 @@ import (
 
 const (
 	ShopAwaitingPayment = "awaiting_payment"
+	ShopPaymentExpired  = "expired"
 	ShopPaid            = "paid"
 	ShopAwaitingWork    = "awaiting_work"
 	ShopProcessing      = "processing"
 	ShopDelivered       = "delivered"
 	ShopReview          = "review"
-	shopHoldDuration    = 20 * time.Minute
+	shopPaymentWindow   = 30 * time.Minute
 )
 
 var (
@@ -34,6 +35,7 @@ var (
 	shopOrderNo         = regexp.MustCompile("^SHOP[A-Z2-7]{26}$")
 	ErrShopContactEmail = errors.New("invalid shop contact email")
 	ErrShopSession      = errors.New("invalid shop session")
+	ErrShopDeliveryNote = errors.New("invalid shop delivery instructions")
 )
 
 const shopSessionMaxLength = 100_000
@@ -73,6 +75,15 @@ type ShopOrder struct {
 	DeliveryNote      string   `json:"delivery_note,omitempty" gorm:"type:text;not null"`
 	HandledBy         int      `json:"handled_by,omitempty" gorm:"not null"`
 	DeliveredAt       int64    `json:"delivered_at" gorm:"not null"`
+}
+
+// PaymentStatusAt reports an unpaid order as expired after the deadline.
+// The stored status stays eligible for verified late payment notifications.
+func (order *ShopOrder) PaymentStatusAt(now int64) string {
+	if order.PaymentStatus == ShopAwaitingPayment && now >= order.ExpiresAt {
+		return ShopPaymentExpired
+	}
+	return order.PaymentStatus
 }
 
 type ShopCheckout struct {
@@ -259,7 +270,7 @@ func CreateShopOrder(ctx context.Context, input ShopCheckout, userId int, mercha
 			DeliveryMethod: product.DeliveryMethod, TypeVersion: policy.Version, PriceMinor: variant.PriceMinor, BuyerData: LongText(buyerData),
 			PaymentProvider: PaymentProviderEpay, PaymentMethod: input.PaymentMethod, PaymentMerchant: merchant,
 			PaymentStatus: ShopAwaitingPayment, FulfillmentStatus: ShopAwaitingPayment,
-			CreatedAt: now, ExpiresAt: now + int64(shopHoldDuration/time.Second),
+			CreatedAt: now, ExpiresAt: now + int64(shopPaymentWindow/time.Second),
 		}
 		return tx.Create(&order).Error
 	})
@@ -269,8 +280,8 @@ func CreateShopOrder(ctx context.Context, input ShopCheckout, userId int, mercha
 	return &order, nil
 }
 
-// GetShopOrder scopes member orders to the authenticated account. Guests must
-// supply their random order number and match the mailbox saved at checkout.
+// GetShopOrder scopes account and guest orders before checking the guest's
+// contact information. User ID zero identifies guest orders.
 func GetShopOrder(ctx context.Context, access ShopOrderAccess, userId int) (*ShopOrder, error) {
 	number := strings.TrimSpace(access.OrderNo)
 	if !shopOrderNo.MatchString(number) || userId < 0 {
@@ -282,10 +293,11 @@ func GetShopOrder(ctx context.Context, access ShopOrderAccess, userId int) (*Sho
 		return nil, gorm.ErrRecordNotFound
 	}
 	var order ShopOrder
-	if err := DB.WithContext(ctx).Omit("BuyerData").Where("order_no = ?", number).Take(&order).Error; err != nil {
+	if err := DB.WithContext(ctx).Omit("BuyerData").
+		Where("order_no = ? AND user_id = ?", number, userId).Take(&order).Error; err != nil {
 		return nil, err
 	}
-	if userId > 0 && order.UserId == userId {
+	if userId > 0 {
 		return &order, nil
 	}
 	if validEmail && strings.EqualFold(order.ContactEmail, email) {
@@ -323,7 +335,7 @@ func ConfirmShopPayment(ctx context.Context, number, merchant, method, tradeNo s
 			return ErrShopPayment
 		}
 		status, review := ShopAwaitingWork, ""
-		if now >= order.ExpiresAt {
+		if order.PaymentStatusAt(now) == ShopPaymentExpired {
 			status, review = ShopReview, "late_payment"
 		} else {
 			var variant ShopVariant
@@ -355,7 +367,7 @@ func ConfirmShopPayment(ctx context.Context, number, merchant, method, tradeNo s
 	})
 }
 
-func ListShopOrders(ctx context.Context, userId *int, filter, number string, page *common.PageInfo) ([]ShopOrder, int64, error) {
+func ListShopOrders(ctx context.Context, userId *int, filter, number string, page *common.PageInfo, now int64) ([]ShopOrder, int64, error) {
 	db := DB.WithContext(ctx).Model(&ShopOrder{})
 	if userId != nil {
 		db = db.Where("user_id = ?", *userId)
@@ -363,7 +375,9 @@ func ListShopOrders(ctx context.Context, userId *int, filter, number string, pag
 	switch filter {
 	case "", "all":
 	case ShopAwaitingPayment:
-		db = db.Where("payment_status = ?", ShopAwaitingPayment)
+		db = shopActiveReservations(db, now)
+	case ShopPaymentExpired:
+		db = db.Where("payment_status = ? AND expires_at <= ?", ShopAwaitingPayment, now)
 	case ShopAwaitingWork, ShopProcessing, ShopDelivered, ShopReview:
 		db = db.Where("payment_status = ? AND fulfillment_status = ?", ShopPaid, filter)
 	default:
@@ -427,11 +441,17 @@ func HandleShopOrder(ctx context.Context, number, action, note string, operatorI
 			}
 			fields["fulfillment_status"] = ShopProcessing
 		case "deliver":
-			if order.FulfillmentStatus != ShopProcessing {
+			if order.FulfillmentStatus != ShopAwaitingWork && order.FulfillmentStatus != ShopProcessing {
 				return ErrShopConflict
 			}
+			if order.ProductType != ShopProductOpenAI {
+				note = strings.TrimSpace(note)
+				if note == "" || utf8.RuneCountInString(note) > 2_000 {
+					return ErrShopDeliveryNote
+				}
+				fields["delivery_note"] = note
+			}
 			fields["fulfillment_status"] = ShopDelivered
-			fields["delivery_note"] = note
 			fields["delivered_at"] = now
 		default:
 			return ErrShopInput

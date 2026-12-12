@@ -41,24 +41,7 @@ func (h shopOrderEmailHandler) Run(ctx context.Context, task *model.SystemTask, 
 	if order.UserId > 0 {
 		lang = model.GetUserLanguage(order.UserId)
 	}
-	subject := i18n.Translate(lang, h.subject)
-	notice := i18n.Translate(lang, h.body, map[string]any{
-		"OrderNo": order.OrderNo,
-		"Product": order.ProductName,
-	})
-	content := "<p>" + html.EscapeString(notice) + "</p>"
-	if u, err := url.Parse(system_setting.ServerAddress); err == nil && u.Host != "" && u.User == nil &&
-		(u.Scheme == "http" || u.Scheme == "https") {
-		u = u.JoinPath("shop")
-		u.Fragment = ""
-		orderParam := "order"
-		if order.UserId == 0 {
-			orderParam = "guest_order"
-		}
-		u.RawQuery = url.Values{orderParam: {order.OrderNo}}.Encode()
-		label := i18n.Translate(lang, i18n.MsgEmailShopOrderLink)
-		content += `<p><a href="` + html.EscapeString(u.String()) + `">` + html.EscapeString(label) + "</a></p>"
-	}
+	subject, content := h.message(order, lang)
 
 	if err := ctx.Err(); err != nil {
 		failSystemTask(task, runnerID, err)
@@ -71,6 +54,36 @@ func (h shopOrderEmailHandler) Run(ctx context.Context, task *model.SystemTask, 
 	if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, nil, ""); err != nil {
 		logSystemTaskLockError(ctx, task, err)
 	}
+}
+
+func (h shopOrderEmailHandler) message(order *model.ShopOrder, lang string) (string, string) {
+	rechargeCompleted := h.taskType == model.SystemTaskTypeShopDeliveryEmail && order.ProductType == model.ShopProductOpenAI
+	subjectKey, bodyKey := h.subject, h.body
+	if rechargeCompleted {
+		subjectKey, bodyKey = i18n.MsgEmailShopRechargeCompletedSubject, i18n.MsgEmailShopRechargeCompletedBody
+	}
+	subject := i18n.Translate(lang, subjectKey)
+	notice := i18n.Translate(lang, bodyKey, map[string]any{
+		"OrderNo": order.OrderNo,
+		"Product": order.ProductName,
+	})
+	content := "<p>" + html.EscapeString(notice) + "</p>"
+	if rechargeCompleted {
+		return subject, content
+	}
+	if u, err := url.Parse(system_setting.ServerAddress); err == nil && u.Host != "" && u.User == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") {
+		u = u.JoinPath("shop")
+		u.Fragment = ""
+		orderParam := "order"
+		if order.UserId == 0 {
+			orderParam = "guest_order"
+		}
+		u.RawQuery = url.Values{orderParam: {order.OrderNo}}.Encode()
+		label := i18n.Translate(lang, i18n.MsgEmailShopOrderLink)
+		content += `<p><a href="` + html.EscapeString(u.String()) + `">` + html.EscapeString(label) + "</a></p>"
+	}
+	return subject, content
 }
 
 func init() {

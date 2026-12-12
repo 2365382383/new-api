@@ -8176,7 +8176,7 @@
     "Look up another order": "Tra cứu đơn khác",
     "Look up order": "Tra cứu đơn hàng",
     "Manual delivery": "Giao thủ công",
-    "Mark delivered": "Đánh dấu đã giao",
+    "Mark as activated": "Đánh dấu đã kích hoạt",
     "My orders": "Đơn hàng của tôi",
     "No items are on sale yet": "Chưa có sản phẩm đang bán",
     "No orders match this view": "Không có đơn hàng phù hợp",
@@ -8274,6 +8274,6 @@
     "Enter the complete ChatGPT Session": "Nhập ChatGPT Session đầy đủ",
     "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Dán toàn bộ JSON từ chatgpt.com/api/auth/session, gồm accessToken hoặc sessionToken và hồ sơ tài khoản. Người bán cần Session đầy đủ để xử lý gói đăng ký này.",
     "Provide the complete Session so the subscription can be processed.": "Cung cấp Session đầy đủ để xử lý gói đăng ký.",
-    "The buyer sees this delivery message and the same notification is sent by email.": "Người mua thấy thông báo giao hàng này và thông báo tương tự cũng được gửi qua email."
+    "The buyer can find these instructions in the order details and will receive a delivery email.": "Người mua có thể xem hướng dẫn này trong chi tiết đơn hàng và sẽ nhận email khi giao hàng hoàn tất."
   }
 }

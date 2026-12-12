@@ -27,6 +27,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 
 import { getShopAccountOrder, lookupShopGuestOrder } from '../api'
+import { useShopPaymentStatus } from '../hooks/use-shop-payment-status'
 import type { ShopOrder } from '../types'
 import { ShopPayButton } from './pay-button'
 import { ShopOrderStatus } from './shop-state'
@@ -55,6 +56,7 @@ export function ShopCheckoutOrderCreated(props: {
     meta: { errorToast: false },
   })
   const order = latest.data ?? props.order
+  const paymentStatus = useShopPaymentStatus(order)
 
   return (
     <>
@@ -103,14 +105,13 @@ export function ShopCheckoutOrderCreated(props: {
             <RefreshCw aria-hidden /> {t('Refresh')}
           </Button>
         )}
-        {order.payment_status === 'awaiting_payment' &&
-          order.expires_at * 1000 > Date.now() && (
-            <ShopPayButton
-              className='w-full sm:w-auto'
-              access={access}
-              onPaymentOpened={() => setPaymentOpened(true)}
-            />
-          )}
+        {paymentStatus === 'awaiting_payment' && (
+          <ShopPayButton
+            className='w-full sm:w-auto'
+            access={access}
+            onPaymentOpened={() => setPaymentOpened(true)}
+          />
+        )}
       </div>
     </>
   )

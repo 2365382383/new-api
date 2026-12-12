@@ -98,7 +98,7 @@ func StartShopPayment(c *gin.Context) {
 		shopError(c, err)
 		return
 	}
-	if order.PaymentStatus != model.ShopAwaitingPayment || common.GetTimestamp() >= order.ExpiresAt {
+	if order.PaymentStatusAt(common.GetTimestamp()) != model.ShopAwaitingPayment {
 		common.ApiErrorT(c, "This order can no longer be paid")
 		return
 	}

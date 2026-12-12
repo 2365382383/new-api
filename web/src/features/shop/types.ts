@@ -80,7 +80,7 @@ export type ShopOrder = {
   delivery_method: ShopDeliveryMethod
   price_minor: number
   payment_method: string
-  payment_status: 'awaiting_payment' | 'paid'
+  payment_status: 'awaiting_payment' | 'expired' | 'paid'
   fulfillment_status: ShopFulfillment
   created_at: number
   expires_at: number

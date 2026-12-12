@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -46,6 +45,8 @@ func shopError(c *gin.Context, err error) {
 		common.ApiErrorT(c, "Enter a valid email address")
 	case errors.Is(err, model.ErrShopSession):
 		common.ApiErrorT(c, "Invalid ChatGPT Session format")
+	case errors.Is(err, model.ErrShopDeliveryNote):
+		common.ApiErrorT(c, "Enter delivery instructions")
 	case errors.Is(err, model.ErrShopRegion):
 		common.ApiErrorT(c, "Enter a region")
 	case errors.Is(err, gorm.ErrRecordNotFound), errors.Is(err, model.ErrShopUnavailable):
@@ -159,12 +160,13 @@ func CreateShopOrder(c *gin.Context) {
 		common.ApiErrorT(c, "This payment method is unavailable")
 		return
 	}
-	order, err := model.CreateShopOrder(c.Request.Context(), input, userId, client.Config.PartnerID, common.GetTimestamp())
+	now := common.GetTimestamp()
+	order, err := model.CreateShopOrder(c.Request.Context(), input, userId, client.Config.PartnerID, now)
 	if err != nil {
 		shopError(c, err)
 		return
 	}
-	common.ApiSuccess(c, newShopBuyerOrder(order))
+	common.ApiSuccess(c, newShopBuyerOrder(order, now))
 }
 
 type shopBuyerOrder struct {
@@ -184,14 +186,19 @@ type shopBuyerOrder struct {
 	DeliveryNote      string `json:"delivery_note,omitempty"`
 }
 
-func newShopBuyerOrder(order *model.ShopOrder) shopBuyerOrder {
+func newShopBuyerOrder(order *model.ShopOrder, now int64) shopBuyerOrder {
+	deliveryNote := ""
+	if order.ProductType != model.ShopProductOpenAI &&
+		order.PaymentStatus == model.ShopPaid && order.FulfillmentStatus == model.ShopDelivered {
+		deliveryNote = order.DeliveryNote
+	}
 	return shopBuyerOrder{
 		OrderNo: order.OrderNo, ProductName: order.ProductName, VariantLabel: order.VariantLabel,
 		ProductType: order.ProductType, DeliveryMethod: order.DeliveryMethod,
 		PriceMinor: order.PriceMinor, PaymentMethod: order.PaymentMethod,
-		PaymentStatus: order.PaymentStatus, FulfillmentStatus: order.FulfillmentStatus,
+		PaymentStatus: order.PaymentStatusAt(now), FulfillmentStatus: order.FulfillmentStatus,
 		CreatedAt: order.CreatedAt, ExpiresAt: order.ExpiresAt, PaidAt: order.PaidAt,
-		DeliveredAt: order.DeliveredAt, DeliveryNote: order.DeliveryNote,
+		DeliveredAt: order.DeliveredAt, DeliveryNote: deliveryNote,
 	}
 }
 
@@ -205,7 +212,7 @@ func LookupShopGuestOrder(c *gin.Context) {
 		shopError(c, err)
 		return
 	}
-	common.ApiSuccess(c, newShopBuyerOrder(order))
+	common.ApiSuccess(c, newShopBuyerOrder(order, common.GetTimestamp()))
 }
 
 func GetShopAccountOrder(c *gin.Context) {
@@ -214,20 +221,21 @@ func GetShopAccountOrder(c *gin.Context) {
 		shopError(c, err)
 		return
 	}
-	common.ApiSuccess(c, newShopBuyerOrder(order))
+	common.ApiSuccess(c, newShopBuyerOrder(order, common.GetTimestamp()))
 }
 
 func ListShopAccountOrders(c *gin.Context) {
 	page := shopPage(c)
 	userId := c.GetInt("id")
-	orders, total, err := model.ListShopOrders(c.Request.Context(), &userId, "", "", page)
+	now := common.GetTimestamp()
+	orders, total, err := model.ListShopOrders(c.Request.Context(), &userId, "", "", page, now)
 	if err != nil {
 		shopError(c, err)
 		return
 	}
 	buyerOrders := make([]shopBuyerOrder, 0, len(orders))
 	for i := range orders {
-		buyerOrders = append(buyerOrders, newShopBuyerOrder(&orders[i]))
+		buyerOrders = append(buyerOrders, newShopBuyerOrder(&orders[i], now))
 	}
 	page.SetItems(buyerOrders)
 	page.SetTotal(int(total))
@@ -244,12 +252,13 @@ type shopAdminOrder struct {
 	BuyerData       map[string]string `json:"buyer_data,omitempty"`
 }
 
-func newShopAdminOrder(ctx context.Context, order *model.ShopOrder, includeBuyerData bool) shopAdminOrder {
+func newShopAdminOrder(ctx context.Context, order *model.ShopOrder, includeBuyerData bool, now int64) shopAdminOrder {
 	result := shopAdminOrder{
-		shopBuyerOrder: newShopBuyerOrder(order), UserId: order.UserId,
+		shopBuyerOrder: newShopBuyerOrder(order, now), UserId: order.UserId,
 		ContactEmail: order.ContactEmail, ProviderTradeNo: order.ProviderTradeNo,
 		ReviewReason: order.ReviewReason, HandledBy: order.HandledBy,
 	}
+	result.DeliveryNote = order.DeliveryNote
 	if includeBuyerData && order.BuyerData != "" {
 		result.BuyerData = make(map[string]string)
 		if err := common.UnmarshalJsonStr(string(order.BuyerData), &result.BuyerData); err != nil {
@@ -266,20 +275,21 @@ func GetShopAdminOrder(c *gin.Context) {
 		shopError(c, err)
 		return
 	}
-	common.ApiSuccess(c, newShopAdminOrder(c.Request.Context(), order, true))
+	common.ApiSuccess(c, newShopAdminOrder(c.Request.Context(), order, true, common.GetTimestamp()))
 }
 
 func ListShopAdminOrders(c *gin.Context) {
 	page := shopPage(c)
 	filter := c.DefaultQuery("status", model.ShopAwaitingWork)
-	orders, total, err := model.ListShopOrders(c.Request.Context(), nil, filter, strings.TrimSpace(c.Query("order_no")), page)
+	now := common.GetTimestamp()
+	orders, total, err := model.ListShopOrders(c.Request.Context(), nil, filter, strings.TrimSpace(c.Query("order_no")), page, now)
 	if err != nil {
 		shopError(c, err)
 		return
 	}
 	items := make([]shopAdminOrder, 0, len(orders))
 	for i := range orders {
-		items = append(items, newShopAdminOrder(c.Request.Context(), &orders[i], false))
+		items = append(items, newShopAdminOrder(c.Request.Context(), &orders[i], false, now))
 	}
 	page.SetItems(items)
 	page.SetTotal(int(total))
@@ -292,11 +302,6 @@ func HandleShopAdminOrder(c *gin.Context) {
 		Note   string `json:"note"`
 	}
 	if !shopJSON(c, &input) {
-		return
-	}
-	input.Note = strings.TrimSpace(input.Note)
-	if utf8.RuneCountInString(input.Note) > 2_000 || (input.Action == "deliver" && input.Note == "") {
-		common.ApiErrorT(c, "Enter delivery instructions")
 		return
 	}
 	err := model.HandleShopOrder(c.Request.Context(), c.Param("order_no"), input.Action, input.Note, c.GetInt("id"), common.GetTimestamp())

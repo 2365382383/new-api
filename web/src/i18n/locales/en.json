@@ -8176,7 +8176,7 @@
     "Look up another order": "Look up another order",
     "Look up order": "Look up order",
     "Manual delivery": "Manual delivery",
-    "Mark delivered": "Mark delivered",
+    "Mark as activated": "Mark as activated",
     "My orders": "My orders",
     "No items are on sale yet": "No items are on sale yet",
     "No orders match this view": "No orders match this view",
@@ -8274,6 +8274,6 @@
     "Enter the complete ChatGPT Session": "Enter the complete ChatGPT Session",
     "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.",
     "Provide the complete Session so the subscription can be processed.": "Provide the complete Session so the subscription can be processed.",
-    "The buyer sees this delivery message and the same notification is sent by email.": "The buyer sees this delivery message and the same notification is sent by email."
+    "The buyer can find these instructions in the order details and will receive a delivery email.": "The buyer can find these instructions in the order details and will receive a delivery email."
   }
 }

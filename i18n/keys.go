@@ -81,11 +81,13 @@ const (
 	MsgEmailSecurityNoticeChanged = "email.security_notice.changed"
 	MsgEmailSecurityNoticeAdvice  = "email.security_notice.advice"
 
-	MsgEmailShopDeliveredSubject = "email.shop_delivered.subject"
-	MsgEmailShopDeliveredBody    = "email.shop_delivered.body"
-	MsgEmailShopOrderLink        = "email.shop_order.link"
-	MsgEmailShopPaidSubject      = "email.shop_paid.subject"
-	MsgEmailShopPaidBody         = "email.shop_paid.body"
+	MsgEmailShopDeliveredSubject         = "email.shop_delivered.subject"
+	MsgEmailShopDeliveredBody            = "email.shop_delivered.body"
+	MsgEmailShopOrderLink                = "email.shop_order.link"
+	MsgEmailShopPaidSubject              = "email.shop_paid.subject"
+	MsgEmailShopPaidBody                 = "email.shop_paid.body"
+	MsgEmailShopRechargeCompletedSubject = "email.shop_recharge_completed.subject"
+	MsgEmailShopRechargeCompletedBody    = "email.shop_recharge_completed.body"
 
 	MsgSecurityEventPasswordUpdated      = "email.security_event.password_updated"
 	MsgSecurityEventEmailChangeRequested = "email.security_event.email_change_requested"

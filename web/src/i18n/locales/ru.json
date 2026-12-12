@@ -8176,7 +8176,7 @@
     "Look up another order": "Найти другой заказ",
     "Look up order": "Найти заказ",
     "Manual delivery": "Ручная выдача",
-    "Mark delivered": "Отметить как выданный",
+    "Mark as activated": "Отметить как активированный",
     "My orders": "Мои заказы",
     "No items are on sale yet": "Пока нет товаров в продаже",
     "No orders match this view": "Нет подходящих заказов",
@@ -8274,6 +8274,6 @@
     "Enter the complete ChatGPT Session": "Укажите полную ChatGPT Session",
     "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Вставьте полный JSON из chatgpt.com/api/auth/session с accessToken или sessionToken и данными аккаунта. Для обработки подписки продавцу нужна полная Session.",
     "Provide the complete Session so the subscription can be processed.": "Укажите полную Session для обработки подписки.",
-    "The buyer sees this delivery message and the same notification is sent by email.": "Покупатель увидит это сообщение о доставке, а такое же уведомление будет отправлено по электронной почте."
+    "The buyer can find these instructions in the order details and will receive a delivery email.": "Покупатель увидит эти инструкции в деталях заказа и получит письмо о выполнении заказа."
   }
 }

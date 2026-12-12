@@ -8176,7 +8176,7 @@
     "Look up another order": "Suivre une autre commande",
     "Look up order": "Suivre une commande",
     "Manual delivery": "Livraison manuelle",
-    "Mark delivered": "Marquer comme livrée",
+    "Mark as activated": "Marquer comme activé",
     "My orders": "Mes commandes",
     "No items are on sale yet": "Aucun article en vente pour le moment",
     "No orders match this view": "Aucune commande correspondante",
@@ -8274,6 +8274,6 @@
     "Enter the complete ChatGPT Session": "Saisissez la Session ChatGPT complète",
     "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Collez le JSON complet de chatgpt.com/api/auth/session, avec accessToken ou sessionToken et le profil du compte. Le vendeur utilise la Session complète pour traiter cet abonnement.",
     "Provide the complete Session so the subscription can be processed.": "Fournissez la Session complète pour traiter l’abonnement.",
-    "The buyer sees this delivery message and the same notification is sent by email.": "Le vendeur voit ce message de livraison et la même notification est envoyée par e-mail."
+    "The buyer can find these instructions in the order details and will receive a delivery email.": "L’acheteur peut consulter ces instructions dans les détails de la commande et recevra un e-mail de confirmation de livraison."
   }
 }

@@ -25,14 +25,16 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { useShopPaymentStatus } from '../hooks/use-shop-payment-status'
 import type { ShopOrder, ShopPage } from '../types'
 
 export function ShopOrderStatus(props: { order: ShopOrder }) {
   const { t } = useTranslation()
-  if (props.order.payment_status === 'awaiting_payment') {
-    if (props.order.expires_at * 1000 <= Date.now()) {
-      return <Badge variant='outline'>{t('Payment window expired')}</Badge>
-    }
+  const paymentStatus = useShopPaymentStatus(props.order)
+  if (paymentStatus === 'expired') {
+    return <Badge variant='outline'>{t('Payment window expired')}</Badge>
+  }
+  if (paymentStatus === 'awaiting_payment') {
     return <Badge variant='secondary'>{t('Awaiting payment')}</Badge>
   }
   switch (props.order.fulfillment_status) {

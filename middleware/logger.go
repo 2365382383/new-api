@@ -32,9 +32,10 @@ func SetUpLogger(server *gin.Engine) {
 				tag = "web"
 			}
 			path := param.Path
-			// OAuth callbacks carry one-time codes and state in the query string.
-			// Redact the log value only; the handler still needs the original query.
-			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			// OAuth callbacks and shop payment notifications carry sensitive
+			// query parameters. The handlers still need the original query.
+			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") ||
+				param.Request.URL.Path == "/api/shop/epay/notify" {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
 				query := param.Request.URL.Query().Encode()

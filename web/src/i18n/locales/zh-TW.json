@@ -8176,7 +8176,7 @@
     "Look up another order": "查詢其他訂單",
     "Look up order": "查詢訂單",
     "Manual delivery": "人工交付",
-    "Mark delivered": "標記已交付",
+    "Mark as activated": "已開通",
     "My orders": "我的訂單",
     "No items are on sale yet": "暫無在售商品",
     "No orders match this view": "沒有符合條件的訂單",
@@ -8274,6 +8274,6 @@
     "Enter the complete ChatGPT Session": "請填寫完整的 ChatGPT Session",
     "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "請貼上 chatgpt.com/api/auth/session 傳回的完整 JSON，包含 accessToken 或 sessionToken 以及帳號資料。賣家處理套餐需要完整 Session。",
     "Provide the complete Session so the subscription can be processed.": "請填寫完整 Session，我們將用它處理本次訂閱。",
-    "The buyer sees this delivery message and the same notification is sent by email.": "買家可以看到這條交付說明，交付完成時也會收到郵件通知。"
+    "The buyer can find these instructions in the order details and will receive a delivery email.": "買家可在訂單詳情查看這些說明，交付完成後會收到通知郵件。"
   }
 }

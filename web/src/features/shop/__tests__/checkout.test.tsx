@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -32,9 +33,10 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { api } from '@/lib/http-client'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { ShopCheckoutOrderCreated } from '../components/checkout-order-created'
 import { ShopOfferDialog } from '../components/offer-dialog'
 import { ShopPayButton } from '../components/pay-button'
-import type { ShopProduct } from '../types'
+import type { ShopOrder, ShopProduct } from '../types'
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -149,7 +151,7 @@ test('checkout with a valid email creates an order for the resumed region and of
         price_minor: 15850,
         payment_status: 'awaiting_payment',
         fulfillment_status: 'awaiting_payment',
-        expires_at: Math.floor(Date.now() / 1000) + 1200,
+        expires_at: Math.floor(Date.now() / 1000) + 1800,
       },
     },
   })
@@ -232,6 +234,48 @@ test('going to payment posts to the gateway in a separate tab', async () => {
 
   expect(open).toHaveBeenCalledWith('about:blank', '_blank')
   await waitFor(() => expect(submit).toHaveBeenCalledOnce())
+})
+
+test('an open checkout changes to expired at the payment deadline and keeps the order details', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-01-01T00:29:59Z'))
+    const order: ShopOrder = {
+      order_no: 'SHOPAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      product_name: 'GPT Plus',
+      variant_label: 'Japan',
+      product_type: 'openai',
+      delivery_method: 'manual',
+      price_minor: 15850,
+      payment_method: 'alipay',
+      payment_status: 'awaiting_payment',
+      fulfillment_status: 'awaiting_payment',
+      created_at: Date.parse('2026-01-01T00:00:00Z') / 1000,
+      expires_at: Date.parse('2026-01-01T00:30:00Z') / 1000,
+      paid_at: 0,
+      delivered_at: 0,
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ShopCheckoutOrderCreated
+          order={order}
+          email='buyer@example.test'
+          guest
+        />
+      </QueryClientProvider>
+    )
+    expect(screen.getByRole('button', { name: 'Go to payment' })).toBeVisible()
+
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText('Payment window expired')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Go to payment' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByText(order.order_no)).toBeVisible()
+  } finally {
+    cleanup()
+    vi.useRealTimers()
+  }
 })
 
 test('editing the Session immediately changes the format status and blocks invalid checkout', async () => {

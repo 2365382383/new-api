@@ -8176,7 +8176,7 @@
     "Look up another order": "別の注文を照会",
     "Look up order": "注文を照会",
     "Manual delivery": "手動提供",
-    "Mark delivered": "提供済みにする",
+    "Mark as activated": "開通済みにする",
     "My orders": "マイ注文",
     "No items are on sale yet": "販売中の商品はありません",
     "No orders match this view": "条件に一致する注文はありません",
@@ -8274,6 +8274,6 @@
     "Enter the complete ChatGPT Session": "完全な ChatGPT Session を入力してください",
     "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "chatgpt.com/api/auth/session の完全な JSON（accessToken または sessionToken とアカウント情報を含む）を貼り付けてください。サブスクリプションの処理には完全な Session が必要です。",
     "Provide the complete Session so the subscription can be processed.": "サブスクリプションを処理するため、完全な Session を入力してください。",
-    "The buyer sees this delivery message and the same notification is sent by email.": "購入者にはこの配送メッセージが表示され、同じ通知がメールでも送信されます。"
+    "The buyer can find these instructions in the order details and will receive a delivery email.": "購入者は注文詳細でこの案内を確認でき、引き渡し完了のメールも受け取ります。"
   }
 }

@@ -48,6 +48,7 @@ import {
   listShopAccountOrders,
   lookupShopGuestOrder,
 } from '../api'
+import { useShopPaymentStatus } from '../hooks/use-shop-payment-status'
 import { formatShopPrice, shopContactEmail, shopOrderNumber } from '../lib'
 import type { ShopOrder, ShopOrderAccess } from '../types'
 import { ShopContactEmailField } from './contact-email-field'
@@ -68,6 +69,7 @@ function ShopOrderDetail(props: {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const order = props.order
+  const paymentStatus = useShopPaymentStatus(order)
   return (
     <div className='space-y-4'>
       <div className='bg-muted/45 flex flex-wrap items-start justify-between gap-2 rounded-lg p-4'>
@@ -117,10 +119,9 @@ function ShopOrderDetail(props: {
         >
           <RefreshCw aria-hidden /> {t('Refresh')}
         </Button>
-        {order.payment_status === 'awaiting_payment' &&
-          order.expires_at * 1000 > Date.now() && (
-            <ShopPayButton access={props.access} />
-          )}
+        {paymentStatus === 'awaiting_payment' && (
+          <ShopPayButton access={props.access} />
+        )}
       </div>
     </div>
   )

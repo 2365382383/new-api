@@ -35,9 +35,10 @@ func queueShopOrderEmail(tx *gorm.DB, taskType, orderNo string) error {
 
 func GetShopOrderForEmail(ctx context.Context, orderNo, taskType string) (*ShopOrder, error) {
 	var order ShopOrder
-	query := DB.WithContext(ctx).Select("order_no", "product_name", "contact_email", "user_id").Where("order_no = ?", orderNo)
+	query := DB.WithContext(ctx).Select("order_no", "product_name", "product_type", "contact_email", "user_id").
+		Where("order_no = ? AND payment_status = ?", orderNo, ShopPaid)
 	if taskType == SystemTaskTypeShopPaymentEmail {
-		query = query.Where("payment_status = ? AND user_id = ?", ShopPaid, 0)
+		query = query.Where("user_id = ?", 0)
 	} else {
 		query = query.Where("fulfillment_status = ?", ShopDelivered)
 	}

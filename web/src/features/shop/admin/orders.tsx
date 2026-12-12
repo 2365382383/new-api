@@ -20,7 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ClipboardList, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -67,38 +67,123 @@ import {
 import { ShopOrderStatus, ShopPagination } from '../components/shop-state'
 import { shopProductTypes } from '../constants'
 import { formatShopPrice, shopOrderNumber } from '../lib'
-import type { ShopAdminAction, ShopAdminOrder } from '../types'
+import type { ShopAdminAction, ShopAdminOrder, ShopProductType } from '../types'
 
 const noteSchema = z.object({ note: z.string().trim().min(1).max(2_000) })
 type NoteFields = z.infer<typeof noteSchema>
 
-function OrderHandlingDialog(props: {
-  order: ShopAdminOrder
-  loadingDetails?: boolean
-  onClose: () => void
-  onHandled: (action: ShopAdminAction) => void
+function canFulfill(order: ShopAdminOrder): boolean {
+  return (
+    order.delivery_method === 'manual' &&
+    order.payment_status === 'paid' &&
+    (order.fulfillment_status === 'awaiting_work' ||
+      order.fulfillment_status === 'processing')
+  )
+}
+
+function FulfillmentButton(props: {
+  productType: ShopProductType
+  disabled: boolean
+  onClick: () => void
 }) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const { t } = useTranslation()
+  return (
+    <Button size='sm' disabled={props.disabled} onClick={props.onClick}>
+      {props.productType === 'openai' ? t('Mark as activated') : t('Upload')}
+    </Button>
+  )
+}
+
+function DeliveryUploadDialog(props: {
+  order: ShopAdminOrder
+  pending: boolean
+  onClose: () => void
+  onUpload: (note: string) => void
+}) {
+  const { t } = useTranslation()
+  const formId = useId()
+  const noteId = `${formId}-note`
   const form = useForm<NoteFields>({
     resolver: zodResolver(noteSchema),
     defaultValues: { note: '' },
-  })
-  const [confirm, setConfirm] = useState(false)
-  const order = props.order
-  const mutation = useMutation({
-    mutationFn: (input: { action: ShopAdminAction; note: string }) =>
-      handleShopAdminOrder(order.order_no, input.action, input.note),
-    onSuccess: (_result, input) => {
-      toast.success(t('Order updated'))
-      props.onHandled(input.action)
-    },
   })
   return (
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !mutation.isPending && !confirm) props.onClose()
+        if (!open && !props.pending) props.onClose()
+      }}
+      title={t('Upload')}
+      description={`${props.order.product_name} · ${props.order.order_no}`}
+      descriptionClassName='wrap-anywhere'
+      contentClassName='sm:max-w-lg'
+      footer={
+        <>
+          <Button
+            variant='outline'
+            onClick={props.onClose}
+            disabled={props.pending}
+          >
+            {t('Cancel')}
+          </Button>
+          <Button type='submit' form={formId} disabled={props.pending}>
+            {t('Upload')}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={formId}
+        onSubmit={form.handleSubmit((input) => props.onUpload(input.note))}
+      >
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor={noteId}>
+              {t('Delivery instructions')}
+            </FieldLabel>
+            <Textarea
+              id={noteId}
+              rows={5}
+              maxLength={2_000}
+              className='field-sizing-fixed'
+              autoComplete='off'
+              spellCheck={false}
+              readOnly={props.pending}
+              aria-invalid={!!form.formState.errors.note}
+              {...form.register('note')}
+            />
+            <FieldDescription>
+              {t(
+                'The buyer can find these instructions in the order details and will receive a delivery email.'
+              )}
+            </FieldDescription>
+            {form.formState.errors.note && (
+              <FieldError>{t('Enter delivery instructions')}</FieldError>
+            )}
+          </Field>
+        </FieldGroup>
+      </form>
+    </Dialog>
+  )
+}
+
+function OrderHandlingDialog(props: {
+  order: ShopAdminOrder
+  loadingDetails?: boolean
+  pending: boolean
+  onClose: () => void
+  onFulfillmentClick: () => void
+  onReview: () => void
+}) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [confirm, setConfirm] = useState(false)
+  const order = props.order
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !props.pending && !confirm) props.onClose()
       }}
       title={order.product_name}
       description={
@@ -158,80 +243,32 @@ function OrderHandlingDialog(props: {
           )}
         </dl>
         {props.loadingDetails && <LoadingState />}
-        {order.buyer_data?.session && (
-          <section className='space-y-2' aria-labelledby='shop-buyer-session'>
-            <div className='flex flex-wrap items-center justify-between gap-2'>
-              <h3 id='shop-buyer-session' className='text-sm font-semibold'>
-                {t('ChatGPT Session')}
-              </h3>
-              <CopyButton
-                value={order.buyer_data.session}
-                aria-label={t('Copy Session')}
-                variant='outline'
-                size='sm'
-              >
-                {t('Copy Session')}
-              </CopyButton>
-            </div>
-            <Textarea
+        {order.product_type === 'openai' && order.buyer_data?.session && (
+          <section
+            className='flex flex-wrap items-center justify-between gap-2'
+            aria-labelledby='shop-buyer-session'
+          >
+            <h3 id='shop-buyer-session' className='text-sm font-semibold'>
+              {t('ChatGPT Session')}
+            </h3>
+            <CopyButton
               value={order.buyer_data.session}
-              readOnly
-              rows={8}
-              spellCheck={false}
-              className='max-h-64 font-mono text-xs leading-relaxed'
-              aria-label={t('ChatGPT Session')}
-            />
+              aria-label={t('Copy Session')}
+              variant='outline'
+              size='sm'
+            >
+              {t('Copy Session')}
+            </CopyButton>
           </section>
         )}
-        {order.fulfillment_status === 'awaiting_work' &&
-          order.payment_status === 'paid' && (
-            <div className='flex justify-end'>
-              <Button
-                className='min-h-10'
-                disabled={mutation.isPending}
-                onClick={() => mutation.mutate({ action: 'start', note: '' })}
-              >
-                {t('Start fulfillment')}
-              </Button>
-            </div>
-          )}
-        {order.fulfillment_status === 'processing' && (
-          <form
-            className='space-y-4'
-            onSubmit={form.handleSubmit((input) =>
-              mutation.mutate({ action: 'deliver', note: input.note })
-            )}
-          >
-            <Field>
-              <FieldLabel htmlFor='shop-delivery-note'>
-                {t('Delivery instructions')}
-              </FieldLabel>
-              <Textarea
-                id='shop-delivery-note'
-                rows={4}
-                maxLength={2_000}
-                aria-invalid={!!form.formState.errors.note}
-                {...form.register('note')}
-              />
-              <FieldDescription>
-                {t(
-                  'The buyer sees this delivery message and the same notification is sent by email.'
-                )}
-              </FieldDescription>
-              {form.formState.errors.note && (
-                <FieldError>{t('Enter delivery instructions')}</FieldError>
-              )}
-            </Field>
-            <div className='flex justify-end'>
-              <Button
-                type='submit'
-                className='min-h-10'
-                disabled={mutation.isPending}
-              >
-                {t('Mark delivered')}
-              </Button>
-            </div>
-          </form>
+        {canFulfill(order) && (
+          <div className='flex justify-end'>
+            <FulfillmentButton
+              productType={order.product_type}
+              disabled={props.pending}
+              onClick={props.onFulfillmentClick}
+            />
+          </div>
         )}
         {order.fulfillment_status === 'review' && (
           <>
@@ -243,7 +280,11 @@ function OrderHandlingDialog(props: {
               </AlertDescription>
             </Alert>
             <div className='flex justify-end'>
-              <Button className='min-h-10' onClick={() => setConfirm(true)}>
+              <Button
+                className='min-h-10'
+                disabled={props.pending}
+                onClick={() => setConfirm(true)}
+              >
                 {t('Approve fulfillment')}
               </Button>
             </div>
@@ -254,10 +295,8 @@ function OrderHandlingDialog(props: {
               desc={t(
                 'Confirm you have checked the payment and can fulfill this order.'
               )}
-              handleConfirm={() =>
-                mutation.mutate({ action: 'review', note: '' })
-              }
-              isLoading={mutation.isPending}
+              handleConfirm={props.onReview}
+              isLoading={props.pending}
             />
           </>
         )}
@@ -293,11 +332,16 @@ export function ShopAdminOrders() {
     { value: 'processing', label: t('Preparing delivery') },
     { value: 'delivered', label: t('Delivered') },
     { value: 'awaiting_payment', label: t('Awaiting payment') },
+    { value: 'expired', label: t('Payment window expired') },
     { value: 'review', label: t('Payment needs review') },
     { value: 'all', label: t('All orders') },
   ]
   const [number, setNumber] = useState('')
-  const [selected, setSelected] = useState<ShopAdminOrder>()
+  const [dialog, setDialog] = useState<{
+    mode: 'details' | 'upload'
+    order: ShopAdminOrder
+  }>()
+  const selected = dialog?.mode === 'details' ? dialog.order : undefined
   const form = useForm<SearchFields>({
     resolver: zodResolver(searchSchema),
     defaultValues: { order_no: '' },
@@ -315,6 +359,53 @@ export function ShopAdminOrders() {
     enabled: !!selected,
     gcTime: 0,
   })
+  const detailedOrder = selected
+    ? (selectedDetails.data ?? selected)
+    : undefined
+  const handling = useMutation({
+    mutationFn: (input: {
+      orderNo: string
+      action: ShopAdminAction
+      note: string
+    }) => handleShopAdminOrder(input.orderNo, input.action, input.note),
+    onSuccess: async (_result, input) => {
+      toast.success(t('Order updated'))
+      setDialog((current) =>
+        current?.order.order_no === input.orderNo ? undefined : current
+      )
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ['shop-admin', session, 'orders'],
+        }),
+        queryClient.invalidateQueries({ queryKey: ['shop', 'catalog'] }),
+      ])
+    },
+  })
+  const fulfill = (order: ShopAdminOrder) => {
+    if (order.product_type === 'openai') {
+      handling.mutate({ orderNo: order.order_no, action: 'deliver', note: '' })
+      return
+    }
+    setDialog({ mode: 'upload', order })
+  }
+  const orderActions = (order: ShopAdminOrder) => (
+    <div className='flex flex-wrap justify-end gap-2'>
+      <Button
+        variant='outline'
+        size='sm'
+        onClick={() => setDialog({ mode: 'details', order })}
+      >
+        {t('Details')}
+      </Button>
+      {canFulfill(order) && (
+        <FulfillmentButton
+          productType={order.product_type}
+          disabled={handling.isPending}
+          onClick={() => fulfill(order)}
+        />
+      )}
+    </div>
+  )
   const columns: StaticDataTableColumn<ShopAdminOrder>[] = [
     {
       id: 'product',
@@ -356,11 +447,7 @@ export function ShopAdminOrders() {
       header: t('Actions'),
       className: 'text-right',
       cellClassName: 'text-right',
-      cell: (order) => (
-        <Button variant='outline' size='sm' onClick={() => setSelected(order)}>
-          {t('Details')}
-        </Button>
-      ),
+      cell: orderActions,
     },
   ]
 
@@ -466,13 +553,7 @@ export function ShopAdminOrders() {
                 </div>
                 <div className='flex flex-wrap items-center justify-between gap-2'>
                   <ShopOrderStatus order={order} />
-                  <Button
-                    variant='outline'
-                    size='sm'
-                    onClick={() => setSelected(order)}
-                  >
-                    {t('Details')}
-                  </Button>
+                  {orderActions(order)}
                 </div>
               </li>
             ))}
@@ -480,20 +561,34 @@ export function ShopAdminOrders() {
           <ShopPagination data={list.data} onPageChange={setPage} />
         </>
       )}
-      {selected && (
+      {detailedOrder && (
         <OrderHandlingDialog
-          order={selectedDetails.data ?? selected}
+          order={detailedOrder}
           loadingDetails={selectedDetails.isPending}
-          onClose={() => setSelected(undefined)}
-          onHandled={() => {
-            setSelected(undefined)
-            void queryClient.invalidateQueries({
-              queryKey: ['shop-admin', session, 'orders'],
+          pending={handling.isPending}
+          onClose={() => setDialog(undefined)}
+          onFulfillmentClick={() => fulfill(detailedOrder)}
+          onReview={() =>
+            handling.mutate({
+              orderNo: detailedOrder.order_no,
+              action: 'review',
+              note: '',
             })
-            void queryClient.invalidateQueries({
-              queryKey: ['shop', 'catalog'],
+          }
+        />
+      )}
+      {dialog?.mode === 'upload' && (
+        <DeliveryUploadDialog
+          order={dialog.order}
+          pending={handling.isPending}
+          onClose={() => setDialog(undefined)}
+          onUpload={(note) =>
+            handling.mutate({
+              orderNo: dialog.order.order_no,
+              action: 'deliver',
+              note,
             })
-          }}
+          }
         />
       )}
     </div>

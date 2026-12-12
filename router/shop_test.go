@@ -234,6 +234,7 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	assert.Len(t, catalog.Products.Items[1].Variants, 2)
 	order := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/orders", "", checkout, true)
 	require.NotEmpty(t, order.OrderNo)
+	assert.EqualValues(t, 30*60, order.ExpiresAt-order.CreatedAt)
 	retry := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/orders", "", checkout, true)
 	assert.Equal(t, order.OrderNo, retry.OrderNo)
 
@@ -300,12 +301,13 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	require.NotNil(t, savedVariant.Stock)
 	assert.Zero(t, *savedVariant.Stock)
 	reqOrder := "/api/shop/admin/orders/" + order.OrderNo
-	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "start"}, true)
-	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Activation invitation sent."}, true)
+	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver"}, false)
+	const fulfillmentNote = "Activation invitation sent.\nOpen the invitation to accept it."
+	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver", "note": fulfillmentNote}, true)
 	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Duplicate action."}, false)
 	delivered := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/lookup", "", access, true)
 	assert.Equal(t, model.ShopDelivered, delivered.FulfillmentStatus)
-	assert.Equal(t, "Activation invitation sent.", delivered.DeliveryNote)
+	assert.Equal(t, fulfillmentNote, delivered.DeliveryNote)
 	assert.Equal(t, "Gemini trial", delivered.ProductName)
 	assert.EqualValues(t, 1990, delivered.PriceMinor)
 	assert.Empty(t, delivered.ContactEmail)
@@ -321,13 +323,39 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	assert.Equal(t, "https://shop.example.test/shop?order="+accountOrder.OrderNo, accountPayment.Form["return_url"])
 	request(http.MethodGet, "/api/shop/orders/"+accountOrder.OrderNo, buyerSession.AccessToken, nil, true)
 	request(http.MethodGet, "/api/shop/orders/"+accountOrder.OrderNo, adminSession.AccessToken, nil, false)
-	request(http.MethodPost, "/api/shop/lookup", "", map[string]string{"order_no": accountOrder.OrderNo, "contact_email": accountCheckout.ContactEmail}, true)
+	memberAccess := model.ShopOrderAccess{OrderNo: accountOrder.OrderNo, ContactEmail: accountCheckout.ContactEmail}
+	request(http.MethodPost, "/api/shop/lookup", "", memberAccess, false)
+	request(http.MethodPost, "/api/shop/payment", "", memberAccess, false)
+	request(http.MethodPost, "/api/shop/payment", adminSession.AccessToken, model.ShopOrderAccess{OrderNo: accountOrder.OrderNo}, false)
 	require.NoError(t, db.Model(&model.ShopOrder{}).Where("order_no = ?", accountOrder.OrderNo).
 		Update("expires_at", common.GetTimestamp()-1).Error)
+	accountOrderPath := "/api/shop/orders/" + accountOrder.OrderNo
+	expired := shopTestRequest[model.ShopOrder](t, engine, http.MethodGet, accountOrderPath, buyerSession.AccessToken, nil, true)
+	assert.Equal(t, "expired", expired.PaymentStatus)
+	request(http.MethodPost, "/api/shop/payment", buyerSession.AccessToken, model.ShopOrderAccess{OrderNo: accountOrder.OrderNo}, false)
+	type adminOrderPage struct {
+		Items []model.ShopOrder
+		Total int
+	}
+	awaiting := shopTestRequest[adminOrderPage](t, engine, http.MethodGet,
+		"/api/shop/admin/orders?status=awaiting_payment", adminSession.AccessToken, nil, true)
+	assert.Zero(t, awaiting.Total)
+	expiredOrders := shopTestRequest[adminOrderPage](t, engine, http.MethodGet,
+		"/api/shop/admin/orders?status=expired", adminSession.AccessToken, nil, true)
+	require.Len(t, expiredOrders.Items, 1)
+	assert.Equal(t, accountOrder.OrderNo, expiredOrders.Items[0].OrderNo)
+	assert.Equal(t, "expired", expiredOrders.Items[0].PaymentStatus)
+	catalog = shopTestRequest[catalogResponse](t, engine, http.MethodGet, "/api/shop/catalog", "", nil, true)
+	assert.False(t, catalog.Products.Items[0].Variants[0].SoldOut)
 	order = accountOrder
 	require.Equal(t, "success", pay("29.90", "late-payment"))
-	status := shopTestRequest[model.ShopOrder](t, engine, http.MethodGet, "/api/shop/orders/"+order.OrderNo, buyerSession.AccessToken, nil, true)
+	status := shopTestRequest[model.ShopOrder](t, engine, http.MethodGet, accountOrderPath, buyerSession.AccessToken, nil, true)
+	assert.Equal(t, model.ShopPaid, status.PaymentStatus)
 	assert.Equal(t, model.ShopReview, status.FulfillmentStatus)
+	expiredOrders = shopTestRequest[adminOrderPage](t, engine, http.MethodGet,
+		"/api/shop/admin/orders?status=expired", adminSession.AccessToken, nil, true)
+	assert.Zero(t, expiredOrders.Total)
+	request(http.MethodPost, "/api/shop/admin/orders/"+order.OrderNo, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Activation invitation sent."}, false)
 	request(http.MethodPost, "/api/shop/admin/orders/"+order.OrderNo, adminSession.AccessToken, map[string]string{"action": "review"}, true)
 	request(http.MethodPost, "/api/shop/admin/orders/"+order.OrderNo, adminSession.AccessToken, map[string]string{"action": "start"}, true)
 	request(http.MethodPost, "/api/shop/admin/orders/"+order.OrderNo, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Account delivery complete."}, true)
@@ -383,11 +411,17 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	require.Equal(t, "fail", pay("138.00", "subscription-payment"))
 	require.Equal(t, "success", pay("158.00", "subscription-payment"))
 	planOrderPath := "/api/shop/admin/orders/" + planOrderNo
-	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "start"}, true)
-	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Subscription delivered."}, true)
+	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "deliver"}, true)
+	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "deliver"}, false)
+	require.NoError(t, db.Model(&model.ShopOrder{}).Where("order_no = ?", planOrderNo).
+		Update("delivery_note", "Prior fulfillment note").Error)
 	planOrder := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/lookup", "", planAccess, true)
 	assert.Equal(t, model.ShopDelivered, planOrder.FulfillmentStatus)
 	assert.Equal(t, "Japan", planOrder.VariantLabel)
+	assert.Empty(t, planOrder.DeliveryNote)
+	notificationOrder, err := model.GetShopOrderForEmail(t.Context(), planOrderNo, model.SystemTaskTypeShopDeliveryEmail)
+	require.NoError(t, err)
+	assert.Equal(t, model.ShopProductOpenAI, notificationOrder.ProductType)
 
 	var notices []model.SystemTask
 	require.NoError(t, db.Where("type IN ?", []string{
