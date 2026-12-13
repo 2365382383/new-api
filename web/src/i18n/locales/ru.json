@@ -8272,8 +8272,14 @@
     "ChatGPT Session": "ChatGPT Session",
     "Copy Session": "Copy Session",
     "Enter the complete ChatGPT Session": "Укажите полную ChatGPT Session",
-    "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Вставьте полный JSON из chatgpt.com/api/auth/session с accessToken или sessionToken и данными аккаунта. Для обработки подписки продавцу нужна полная Session.",
-    "Provide the complete Session so the subscription can be processed.": "Укажите полную Session для обработки подписки.",
+    "Before you buy": "Перед покупкой",
+    "If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.": "При прерывании подписки компенсация рассчитывается по дням. Блокировка аккаунта не компенсируется.",
+    "Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.": "Массовая регистрация аккаунтов, необычная активность с IP-адресов, превышение лимитов использования и большое число одновременных запросов могут привести к ограничениям аккаунта.",
+    "Before purchasing, make sure you can access and sign in to the official ChatGPT site.": "Перед покупкой убедитесь, что вы можете открыть официальный сайт ChatGPT и войти в свой аккаунт.",
+    "Click Console at the top right to use our API gateway directly. You can use it without a personal ChatGPT account, so this usage does not put your personal account at risk of a ban.": "Нажмите «Консоль» в правом верхнем углу для прямого доступа к нашему API-шлюзу. Личный аккаунт ChatGPT не требуется, поэтому такое использование не создаёт риска блокировки личного аккаунта.",
+    "View the API relay tutorial": "Открыть руководство по API-шлюзу",
+    "Confirm and continue": "Подтвердить и продолжить",
+    "Paste the complete JSON returned by chatgpt.com/api/auth/session.": "Вставьте полный JSON, который возвращает chatgpt.com/api/auth/session.",
     "The buyer can find these instructions in the order details and will receive a delivery email.": "Покупатель увидит эти инструкции в деталях заказа и получит письмо о выполнении заказа."
   }
 }

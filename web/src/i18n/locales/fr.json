@@ -8272,8 +8272,14 @@
     "ChatGPT Session": "ChatGPT Session",
     "Copy Session": "Copy Session",
     "Enter the complete ChatGPT Session": "Saisissez la Session ChatGPT complète",
-    "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Collez le JSON complet de chatgpt.com/api/auth/session, avec accessToken ou sessionToken et le profil du compte. Le vendeur utilise la Session complète pour traiter cet abonnement.",
-    "Provide the complete Session so the subscription can be processed.": "Fournissez la Session complète pour traiter l’abonnement.",
+    "Before you buy": "Avant d’acheter",
+    "If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.": "En cas d’interruption de votre abonnement, l’indemnisation est calculée par jour. Les bannissements de compte ne sont pas couverts.",
+    "Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.": "La création de comptes en masse, une activité IP inhabituelle, le dépassement des limites d’utilisation et un nombre élevé de requêtes simultanées peuvent entraîner des restrictions de compte.",
+    "Before purchasing, make sure you can access and sign in to the official ChatGPT site.": "Avant d’acheter, assurez-vous de pouvoir accéder au site officiel de ChatGPT et de vous y connecter.",
+    "Click Console at the top right to use our API gateway directly. You can use it without a personal ChatGPT account, so this usage does not put your personal account at risk of a ban.": "Cliquez sur « Console » en haut à droite pour utiliser directement notre passerelle API. Aucun compte ChatGPT personnel n’est nécessaire et cette utilisation ne risque pas de faire bannir votre compte personnel.",
+    "View the API relay tutorial": "Voir le guide de la passerelle API",
+    "Confirm and continue": "Confirmer et continuer",
+    "Paste the complete JSON returned by chatgpt.com/api/auth/session.": "Collez le JSON complet renvoyé par chatgpt.com/api/auth/session.",
     "The buyer can find these instructions in the order details and will receive a delivery email.": "L’acheteur peut consulter ces instructions dans les détails de la commande et recevra un e-mail de confirmation de livraison."
   }
 }

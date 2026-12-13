@@ -8272,8 +8272,14 @@
     "ChatGPT Session": "ChatGPT Session",
     "Copy Session": "复制 Session",
     "Enter the complete ChatGPT Session": "请填写完整的 ChatGPT Session",
-    "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "请粘贴 chatgpt.com/api/auth/session 返回的完整 JSON，包含 accessToken 或 sessionToken 以及账号资料。卖家处理套餐需要完整 Session。",
-    "Provide the complete Session so the subscription can be processed.": "请填写完整 Session，我们将用它处理本次订阅。",
+    "Before you buy": "购买前注意事项",
+    "If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.": "订阅中断按天赔付，账号封禁不赔付。",
+    "Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.": "批量注册、异常 IP 环境、超额用量和高并发等情况可能触发账号限制。",
+    "Before purchasing, make sure you can access and sign in to the official ChatGPT site.": "购买前请确认可以正常访问并登录 ChatGPT 官网。",
+    "Click Console at the top right to use our API gateway directly. You can use it without a personal ChatGPT account, so this usage does not put your personal account at risk of a ban.": "点击页面右上角的「控制台」即可直连使用我们的 API 聚合站，无需使用个人 ChatGPT 账号，也无需担心个人账号因此被封。",
+    "View the API relay tutorial": "点击查看中转使用教程",
+    "Confirm and continue": "我已阅读，继续",
+    "Paste the complete JSON returned by chatgpt.com/api/auth/session.": "请粘贴 chatgpt.com/api/auth/session 返回的完整 JSON。",
     "The buyer can find these instructions in the order details and will receive a delivery email.": "买家可在订单详情中查看这些说明，交付完成后会收到通知邮件。"
   }
 }

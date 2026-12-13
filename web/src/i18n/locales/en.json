@@ -8272,8 +8272,14 @@
     "ChatGPT Session": "ChatGPT Session",
     "Copy Session": "Copy Session",
     "Enter the complete ChatGPT Session": "Enter the complete ChatGPT Session",
-    "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.",
-    "Provide the complete Session so the subscription can be processed.": "Provide the complete Session so the subscription can be processed.",
+    "Before you buy": "Before you buy",
+    "If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.": "If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.",
+    "Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.": "Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.",
+    "Before purchasing, make sure you can access and sign in to the official ChatGPT site.": "Before purchasing, make sure you can access and sign in to the official ChatGPT site.",
+    "Click Console at the top right to use our API gateway directly. You can use it without a personal ChatGPT account, so this usage does not put your personal account at risk of a ban.": "Click Console at the top right to use our API gateway directly. You can use it without a personal ChatGPT account, so this usage does not put your personal account at risk of a ban.",
+    "View the API relay tutorial": "View the API relay tutorial",
+    "Confirm and continue": "Confirm and continue",
+    "Paste the complete JSON returned by chatgpt.com/api/auth/session.": "Paste the complete JSON returned by chatgpt.com/api/auth/session.",
     "The buyer can find these instructions in the order details and will receive a delivery email.": "The buyer can find these instructions in the order details and will receive a delivery email."
   }
 }

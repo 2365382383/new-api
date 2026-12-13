@@ -96,16 +96,99 @@ function renderPlan(plan: ShopProduct = product, initialRegionId?: number) {
       />
     </QueryClientProvider>
   )
-  return within(screen.getByRole('dialog', { name: 'GPT Plus' }))
+  return within(screen.getByRole('dialog', { name: plan.name }))
+}
+
+async function renderCheckoutForm(user: ReturnType<typeof userEvent.setup>) {
+  const dialog = renderPlan(product, 8)
+  await user.click(dialog.getByRole('button', { name: 'Confirm and continue' }))
+  return dialog
 }
 
 beforeEach(() => {
+  window.localStorage.clear()
   useAuthStore.getState().auth.setUser({ id: 1, username: 'buyer', role: 1 })
 })
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   useAuthStore.getState().auth.reset('idle')
+  window.localStorage.clear()
+})
+
+test('confirming the OpenAI purchase notice without opting out opens the form for this checkout', async () => {
+  const user = userEvent.setup()
+  const dialog = renderPlan(product, 8)
+  expect(dialog.getByRole('heading', { name: 'Before you buy' })).toBeVisible()
+  const tutorial = dialog.getByRole('link', {
+    name: 'View the API relay tutorial',
+  })
+  expect(tutorial).toHaveAttribute('href', 'https://coderapi.vip/docs')
+  expect(tutorial).toHaveAttribute('target', '_blank')
+  expect(
+    dialog.getByRole('checkbox', { name: "Don't show again" })
+  ).not.toBeChecked()
+  expect(
+    dialog.queryByRole('textbox', { name: 'ChatGPT complete Session' })
+  ).not.toBeInTheDocument()
+  expect(
+    dialog.queryByRole('button', { name: 'Create order' })
+  ).not.toBeInTheDocument()
+
+  await user.click(dialog.getByRole('button', { name: 'Confirm and continue' }))
+  const session = dialog.getByRole('textbox', {
+    name: 'ChatGPT complete Session',
+  })
+  expect(session).toHaveAccessibleDescription(
+    'Paste the complete JSON returned by chatgpt.com/api/auth/session.'
+  )
+  expect(dialog.getByText('0 / 100000')).toBeVisible()
+  expect(dialog.getByRole('heading', { name: 'Contact details' })).toHaveFocus()
+
+  cleanup()
+  const nextCheckout = renderPlan(product, 8)
+  expect(
+    nextCheckout.getByRole('heading', { name: 'Before you buy' })
+  ).toBeVisible()
+})
+
+test('opting out is remembered by the browser only after confirming the purchase notice', async () => {
+  const user = userEvent.setup()
+  const first = renderPlan(product, 8)
+  await user.click(first.getByRole('checkbox', { name: "Don't show again" }))
+  cleanup()
+
+  const second = renderPlan(product, 8)
+  const remember = second.getByRole('checkbox', { name: "Don't show again" })
+  expect(remember).not.toBeChecked()
+  remember.focus()
+  await user.keyboard(' ')
+  expect(remember).toBeChecked()
+  await user.click(second.getByRole('button', { name: 'Confirm and continue' }))
+  cleanup()
+
+  const later = renderPlan(product, 8)
+  expect(
+    later.queryByRole('heading', { name: 'Before you buy' })
+  ).not.toBeInTheDocument()
+  expect(
+    later.getByRole('textbox', { name: 'ChatGPT complete Session' })
+  ).toBeVisible()
+})
+
+test('Gemini checkout opens the contact form without a purchase notice', () => {
+  const dialog = renderPlan({
+    ...product,
+    name: 'Gemini Standard',
+    product_type: 'gemini',
+    variants: [{ ...product.variants[0], label: '' }],
+  })
+  expect(
+    dialog.getByRole('textbox', { name: 'Notification email' })
+  ).toBeVisible()
+  expect(
+    dialog.queryByRole('heading', { name: 'Before you buy' })
+  ).not.toBeInTheDocument()
 })
 
 test('the first available region is selected by default and changing regions preserves the notification email', async () => {
@@ -127,6 +210,7 @@ test('the first available region is selected by default and changing regions pre
   ).toHaveAttribute('aria-disabled', 'true')
 
   await user.click(next())
+  await user.click(dialog.getByRole('button', { name: 'Confirm and continue' }))
   await user.type(
     dialog.getByRole('textbox', { name: 'Notification email' }),
     'buyer@example.test'
@@ -156,7 +240,7 @@ test('checkout with a valid email creates an order for the resumed region and of
     },
   })
   const user = userEvent.setup()
-  const dialog = renderPlan(product, 8)
+  const dialog = await renderCheckoutForm(user)
   const email = dialog.getByRole('textbox', { name: 'Notification email' })
   const submit = dialog.getByRole('button', { name: 'Create order' })
   expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument()
@@ -281,7 +365,7 @@ test('an open checkout changes to expired at the payment deadline and keeps the 
 test('editing the Session immediately changes the format status and blocks invalid checkout', async () => {
   const post = vi.spyOn(api, 'post')
   const user = userEvent.setup()
-  const dialog = renderPlan(product, 8)
+  const dialog = await renderCheckoutForm(user)
   const session = dialog.getByRole('textbox', {
     name: 'ChatGPT complete Session',
   })
@@ -313,8 +397,8 @@ test('editing the Session immediately changes the format status and blocks inval
   expect(session).toHaveAttribute('aria-invalid', 'true')
 })
 
-test('an oversized Session is reported without truncating the pasted content', () => {
-  const dialog = renderPlan(product, 8)
+test('an oversized Session is reported without truncating the pasted content', async () => {
+  const dialog = await renderCheckoutForm(userEvent.setup())
   const session = dialog.getByRole('textbox', {
     name: 'ChatGPT complete Session',
   })
@@ -327,7 +411,7 @@ test('an oversized Session is reported without truncating the pasted content', (
 
 test('the two-step Session guide returns to checkout without changing the pasted Session', async () => {
   const user = userEvent.setup()
-  const checkout = renderPlan(product, 8)
+  const checkout = await renderCheckoutForm(user)
   const session = checkout.getByRole('textbox', {
     name: 'ChatGPT complete Session',
   })
@@ -385,7 +469,7 @@ test('the two-step Session guide returns to checkout without changing the pasted
 
 test('Escape closes the Session guide and returns focus to its checkout button', async () => {
   const user = userEvent.setup()
-  const checkout = renderPlan(product, 8)
+  const checkout = await renderCheckoutForm(user)
   const help = checkout.getByRole('button', { name: 'How to get Session' })
   await user.click(help)
   expect(

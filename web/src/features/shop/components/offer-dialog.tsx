@@ -51,6 +51,8 @@ import { useAuthStore } from '@/stores/auth-store'
 import { createShopOrder } from '../api'
 import { shopDeliveryMethods, shopProductTypes } from '../constants'
 import {
+  isShopPurchaseNoticeRemembered,
+  rememberShopPurchaseNotice,
   shopContactEmail,
   shopRandomCode,
   shopSessionError,
@@ -60,6 +62,7 @@ import type { ShopCheckout, ShopPaymentMethod, ShopProduct } from '../types'
 import { ShopCheckoutOrderCreated } from './checkout-order-created'
 import { ShopContactEmailField } from './contact-email-field'
 import { ShopOrderSummary } from './order-summary'
+import { ShopPurchaseNotice } from './purchase-notice'
 import { ShopSessionGuide } from './session-guide'
 import { ShopSubscriptionRegions } from './subscription-regions'
 
@@ -93,6 +96,9 @@ export function ShopOfferDialog(props: {
   )
   const defaultRegion = initialRegion ?? regions.find((item) => !item.sold_out)
   const [guest, setGuest] = useState(false)
+  const [purchaseNoticeConfirmed, setPurchaseNoticeConfirmed] = useState(
+    () => subscription && isShopPurchaseNoticeRemembered()
+  )
   const [sessionEdited, setSessionEdited] = useState(false)
   const [checkoutKey] = useState(shopRandomCode)
   const [regionId, setRegionId] = useState(defaultRegion?.id)
@@ -102,6 +108,12 @@ export function ShopOfferDialog(props: {
     ? regions.find((item) => item.id === regionId && !item.sold_out)
     : variants[0]
   const selectingRegion = subscription && (!regionConfirmed || !variant)
+  const hasBuyer = !!user || guest
+  const showPurchaseNotice =
+    subscription &&
+    !purchaseNoticeConfirmed &&
+    hasBuyer &&
+    props.methods.length > 0
   const form = useForm<CheckoutFields>({
     resolver: zodResolver(checkoutSchema),
     defaultValues: {
@@ -128,7 +140,7 @@ export function ShopOfferDialog(props: {
 
   useEffect(() => {
     stepHeading.current?.focus()
-  }, [selectingRegion])
+  }, [selectingRegion, showPurchaseNotice])
 
   const submit = form.handleSubmit(
     (input) => {
@@ -140,7 +152,7 @@ export function ShopOfferDialog(props: {
         !variant ||
         variant.sold_out ||
         selectingRegion ||
-        (!user && !guest) ||
+        !hasBuyer ||
         !props.methods.some((method) => method.type === input.payment_method)
       ) {
         return
@@ -218,7 +230,7 @@ export function ShopOfferDialog(props: {
         </AlertDescription>
       </Alert>
     )
-  } else if (!user && !guest) {
+  } else if (!hasBuyer) {
     action = (
       <div className='grid gap-2 sm:grid-cols-2'>
         <Button
@@ -236,6 +248,15 @@ export function ShopOfferDialog(props: {
           {t('Sign in or register')}
         </Link>
       </div>
+    )
+  } else if (showPurchaseNotice) {
+    action = (
+      <ShopPurchaseNotice
+        onConfirm={(remember) => {
+          if (remember) rememberShopPurchaseNotice()
+          setPurchaseNoticeConfirmed(true)
+        }}
+      />
     )
   } else {
     action = (
@@ -282,22 +303,24 @@ export function ShopOfferDialog(props: {
                   onChange: () => setSessionEdited(true),
                 })}
               />
-              <FieldDescription
-                id='shop-chatgpt-session-help'
-                className='leading-relaxed'
-              >
-                {t(
-                  'Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.'
-                )}
+              <FieldDescription className='flex items-baseline justify-between gap-2 leading-relaxed'>
+                <span
+                  id='shop-chatgpt-session-help'
+                  className='min-w-0 wrap-anywhere'
+                >
+                  {t(
+                    'Paste the complete JSON returned by chatgpt.com/api/auth/session.'
+                  )}
+                </span>
+                <span className='shrink-0 text-xs whitespace-nowrap tabular-nums'>
+                  {session.length} / {shopSessionMaxLength}
+                </span>
               </FieldDescription>
               {sessionEdited && sessionError && (
                 <FieldError id='shop-chatgpt-session-error'>
                   {t(sessionError)}
                 </FieldError>
               )}
-              <span className='text-muted-foreground text-xs tabular-nums'>
-                {session.length} / {shopSessionMaxLength}
-              </span>
             </Field>
           )}
           <ShopContactEmailField
@@ -429,7 +452,9 @@ export function ShopOfferDialog(props: {
                 tabIndex={-1}
                 className='font-semibold outline-none'
               >
-                {t('Contact details')}
+                {showPurchaseNotice
+                  ? t('Before you buy')
+                  : t('Contact details')}
               </h3>
               <Button
                 variant='ghost'
@@ -440,11 +465,6 @@ export function ShopOfferDialog(props: {
                 <ArrowLeft aria-hidden /> {t('Change region')}
               </Button>
             </div>
-            <p className='text-muted-foreground text-sm leading-relaxed'>
-              {t(
-                'Provide the complete Session so the subscription can be processed.'
-              )}
-            </p>
             {action}
           </section>
         )}

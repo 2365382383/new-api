@@ -8272,8 +8272,14 @@
     "ChatGPT Session": "ChatGPT Session",
     "Copy Session": "Copy Session",
     "Enter the complete ChatGPT Session": "Nhập ChatGPT Session đầy đủ",
-    "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "Dán toàn bộ JSON từ chatgpt.com/api/auth/session, gồm accessToken hoặc sessionToken và hồ sơ tài khoản. Người bán cần Session đầy đủ để xử lý gói đăng ký này.",
-    "Provide the complete Session so the subscription can be processed.": "Cung cấp Session đầy đủ để xử lý gói đăng ký.",
+    "Before you buy": "Lưu ý trước khi mua",
+    "If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.": "Nếu gói đăng ký bị gián đoạn, khoản bồi hoàn được tính theo ngày. Trường hợp tài khoản bị khóa không được bồi hoàn.",
+    "Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.": "Đăng ký tài khoản hàng loạt, hoạt động IP bất thường, sử dụng vượt giới hạn và gửi nhiều yêu cầu đồng thời có thể khiến tài khoản bị hạn chế.",
+    "Before purchasing, make sure you can access and sign in to the official ChatGPT site.": "Trước khi mua, hãy chắc chắn rằng bạn có thể truy cập và đăng nhập vào trang web chính thức của ChatGPT.",
+    "Click Console at the top right to use our API gateway directly. You can use it without a personal ChatGPT account, so this usage does not put your personal account at risk of a ban.": "Nhấp vào «Bảng điều khiển» ở góc trên bên phải để kết nối trực tiếp với cổng API của chúng tôi. Bạn không cần dùng tài khoản ChatGPT cá nhân, nên việc sử dụng này không có nguy cơ làm tài khoản cá nhân bị khóa.",
+    "View the API relay tutorial": "Xem hướng dẫn sử dụng cổng API",
+    "Confirm and continue": "Xác nhận và tiếp tục",
+    "Paste the complete JSON returned by chatgpt.com/api/auth/session.": "Dán toàn bộ JSON do chatgpt.com/api/auth/session trả về.",
     "The buyer can find these instructions in the order details and will receive a delivery email.": "Người mua có thể xem hướng dẫn này trong chi tiết đơn hàng và sẽ nhận email khi giao hàng hoàn tất."
   }
 }

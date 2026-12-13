@@ -23,6 +23,24 @@ export const shopOrderNumber = /^SHOP[A-Z2-7]{26}$/
 export const shopContactEmail = z.string().trim().pipe(z.email().max(254))
 export const shopSessionMaxLength = 100_000
 
+const shopPurchaseNoticeKey = 'new-api:shop:openai-purchase-notice:v1'
+
+export function isShopPurchaseNoticeRemembered(): boolean {
+  try {
+    return window.localStorage.getItem(shopPurchaseNoticeKey) === 'true'
+  } catch {
+    return false
+  }
+}
+
+export function rememberShopPurchaseNotice(): void {
+  try {
+    window.localStorage.setItem(shopPurchaseNoticeKey, 'true')
+  } catch {
+    // The confirmation still applies to the current checkout.
+  }
+}
+
 function shopSessionHasText(value: unknown): boolean {
   return typeof value === 'string' && /[^\p{White_Space}\uFEFF]/u.test(value)
 }

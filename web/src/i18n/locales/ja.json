@@ -8272,8 +8272,14 @@
     "ChatGPT Session": "ChatGPT Session",
     "Copy Session": "Copy Session",
     "Enter the complete ChatGPT Session": "完全な ChatGPT Session を入力してください",
-    "Paste the complete JSON from chatgpt.com/api/auth/session, including accessToken or sessionToken plus the account profile. The seller needs the full Session to process this subscription.": "chatgpt.com/api/auth/session の完全な JSON（accessToken または sessionToken とアカウント情報を含む）を貼り付けてください。サブスクリプションの処理には完全な Session が必要です。",
-    "Provide the complete Session so the subscription can be processed.": "サブスクリプションを処理するため、完全な Session を入力してください。",
+    "Before you buy": "購入前の注意事項",
+    "If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.": "サブスクリプションが中断された場合、日単位で補償します。アカウント停止は補償の対象外です。",
+    "Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.": "アカウントの一括登録、通常と異なる IP アドレスからのアクセス、利用上限の超過、多数の同時リクエストなどにより、アカウントが制限される場合があります。",
+    "Before purchasing, make sure you can access and sign in to the official ChatGPT site.": "購入前に、ChatGPT の公式サイトにアクセスしてログインできることを確認してください。",
+    "Click Console at the top right to use our API gateway directly. You can use it without a personal ChatGPT account, so this usage does not put your personal account at risk of a ban.": "右上の「コンソール」から当社の API ゲートウェイに直接接続できます。個人の ChatGPT アカウントは不要で、この利用によって個人アカウントが停止される心配はありません。",
+    "View the API relay tutorial": "API ゲートウェイの使い方を見る",
+    "Confirm and continue": "確認して続ける",
+    "Paste the complete JSON returned by chatgpt.com/api/auth/session.": "chatgpt.com/api/auth/session が返す完全な JSON を貼り付けてください。",
     "The buyer can find these instructions in the order details and will receive a delivery email.": "購入者は注文詳細でこの案内を確認でき、引き渡し完了のメールも受け取ります。"
   }
 }
