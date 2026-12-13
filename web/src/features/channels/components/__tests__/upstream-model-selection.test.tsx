@@ -252,17 +252,20 @@ test('models published under another name show that name as a badge next to the 
   expect(screen.queryByLabelText(/Published as o3/)).not.toBeInTheDocument()
 })
 
-test('long model names remain fully labeled and selectable in a container-responsive list', async () => {
+test('long upstream names remain selectable when their redirect aliases need to wrap', async () => {
   const user = userEvent.setup()
-  const model = 'gpt-4.1-mini-deployment-with-a-long-region-name-2025-04-14'
+  const model = 'gemini-3-pro-image-preview-upstream'
+  const alias = 'gemini-3-pro-image-preview'
   const onChange = vi.fn()
   render(
     <UpstreamModelSelection
       models={[model]}
       selected={[]}
       existingModels={[]}
-      showChanges={false}
+      redirectModels={[model]}
+      aliases={{ [model]: alias }}
       onChange={onChange}
+      onRedirectModel={vi.fn()}
     />
   )
   const checkbox = screen.getByRole('checkbox', { name: model })
@@ -272,12 +275,15 @@ test('long model names remain fully labeled and selectable in a container-respon
   expect(grid).toHaveClass('@lg:grid-cols-2')
   expect(grid).not.toHaveClass('sm:grid-cols-2')
   const modelLabel = screen.getByText(model)
-  expect(modelLabel).toHaveClass('min-w-0', 'break-all')
-  expect(modelLabel.closest('[data-slot="label"]')).toHaveClass(
-    'min-w-0',
-    'flex-1'
-  )
+  const aliasBadge = screen.getByLabelText(`Published as ${alias}`)
+  const textGroup = modelLabel.closest('label')?.parentElement
+  expect(textGroup).toHaveClass('flex-wrap')
+  expect(textGroup).toContainElement(aliasBadge)
+  expect(
+    screen.getByRole('button', { name: `Redirect ${model}` })
+  ).toBeVisible()
+  expect(aliasBadge).toHaveAttribute('title', `Published as ${alias}`)
   expect(modelLabel).toBeVisible()
-  await user.click(checkbox)
+  await user.click(modelLabel)
   expect(onChange).toHaveBeenCalledWith([model])
 })

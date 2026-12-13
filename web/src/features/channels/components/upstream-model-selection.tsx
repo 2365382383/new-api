@@ -124,26 +124,28 @@ function ModelCategory(props: ModelCategoryProps) {
                   )
                 }
               />
-              <Label
-                htmlFor={`${id}-${model}`}
-                className='min-w-0 flex-1 cursor-pointer text-sm font-normal'
-              >
-                <span className='min-w-0 break-all'>{model}</span>
-              </Label>
-              {props.aliases?.[model] && (
-                <Badge
-                  variant='outline'
-                  aria-label={t('Published as {{model}}', {
-                    model: props.aliases[model],
-                  })}
-                  title={t('Published as {{model}}', {
-                    model: props.aliases[model],
-                  })}
-                  className='max-w-40 shrink-0 truncate font-normal'
+              <div className='flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1'>
+                <Label
+                  htmlFor={`${id}-${model}`}
+                  className='max-w-full min-w-0 cursor-pointer font-normal'
                 >
-                  {props.aliases[model]}
-                </Badge>
-              )}
+                  <span className='min-w-0 wrap-anywhere'>{model}</span>
+                </Label>
+                {props.aliases?.[model] && (
+                  <Badge
+                    variant='outline'
+                    aria-label={t('Published as {{model}}', {
+                      model: props.aliases[model],
+                    })}
+                    title={t('Published as {{model}}', {
+                      model: props.aliases[model],
+                    })}
+                    className='max-w-full font-normal'
+                  >
+                    <span className='truncate'>{props.aliases[model]}</span>
+                  </Badge>
+                )}
+              </div>
               {props.redirectOnly.has(normalizeModelName(model)) && (
                 <Tooltip>
                   <TooltipTrigger

@@ -4,7 +4,7 @@
 
 ## 1. 当前范围
 
-- 当前第 4 节包含 37 项现行自研功能和业务契约。
+- 当前第 4 节包含 40 项现行自研功能和业务契约。
 - 条目只描述当前必须保留的行为、数据边界、配置键、代码位置和验证入口。
 - 上游实现只有在当前行为满足本条契约时才可采用；不以文件名称、历史提交或冲突结果代替行为验证。
 - 已退休、已被上游完整覆盖或仅属测试治理的内容不列入当前保护项。
@@ -872,9 +872,16 @@
 - 验证入口：`router/shop_test.go`、`model/shop_session_test.go`、`service/shop_delivery_email_test.go`、`middleware/logger_test.go`、
   `web/src/features/shop/__tests__/checkout.test.tsx`、`product-management.test.tsx`、`order-management.test.tsx`、`session-guide.test.tsx` 与 `session-validation.test.ts`。
 
+### P-48 渠道上游模型名与重定向别名的布局
+
+- 上游模型名与重定向别名、状态提示和重定向按钮同时出现时，模型名仍应完整可读、可点击勾选。
+  列内空间不足时别名单独换行，超长别名可从徽章的提示文字读取全名。
+- 组件位于 `web/src/features/channels/components/upstream-model-selection.tsx`。
+- 回归验证见 `web/src/features/channels/components/__tests__/upstream-model-selection.test.tsx`。
+
 ## 5. 当前审查状态
 
-- 当前保护项数量：39。
+- 当前保护项数量：40。
 - 当前条目中的路径、配置、验证入口和行为描述是唯一维护对象。
 - P-01 的 GitHub Actions、P-05 的 390px/768px/桌面响应式 smoke、P-39 的 Canvas 真实浏览器验收由用户或发布流程执行。
 - 任何后续维护只更新当前功能状态，不追加提交历史或变更时间线。
