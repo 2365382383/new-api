@@ -276,8 +276,8 @@ function AccountOrders(props: { initialOrder?: string; session: string }) {
             key={item.order_no}
             className='grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2'
           >
-            <div className='min-w-0 space-y-1'>
-              <p className='text-sm font-medium wrap-break-word'>
+            <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
+              <p className='min-w-0 text-sm font-medium wrap-anywhere'>
                 {item.product_name}
               </p>
               <ShopOrderStatus order={item} />

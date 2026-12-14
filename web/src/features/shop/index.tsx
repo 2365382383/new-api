@@ -43,6 +43,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getShopCatalog } from './api'
 import { ShopOfferDialog } from './components/offer-dialog'
 import { ShopOrdersDialog } from './components/orders-dialog'
+import { ShopContactInfo } from './components/shop-contact-info'
 import { ShopPagination } from './components/shop-state'
 import { shopDeliveryMethods, shopProductTypes } from './constants'
 import { formatShopPrice } from './lib'
@@ -126,11 +127,18 @@ export function Shop() {
   return (
     <PublicLayout showMainContainer={false} headerProps={{ fullWidth: true }}>
       <main className='w-full min-w-0 px-4 pt-22 pb-16 sm:px-6 sm:pt-27 lg:px-8 2xl:px-12'>
-        <header className='border-border/80 mb-5 flex flex-wrap items-center justify-between gap-3 border-b pb-4 sm:mb-6'>
+        <header className='border-border/80 mb-5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b pb-4 sm:mb-6 lg:grid-cols-[auto_minmax(0,1fr)_auto] lg:gap-x-4'>
           <h1 className='min-w-0 text-2xl leading-tight font-semibold tracking-tight sm:text-3xl'>
             {t('Coder Api Shop')}
           </h1>
-          <Button variant='outline' className='min-h-10' onClick={openOrders}>
+          <div className='col-span-full row-start-2 min-w-0 lg:col-span-1 lg:col-start-2 lg:row-start-1'>
+            <ShopContactInfo />
+          </div>
+          <Button
+            variant='outline'
+            className='col-start-2 row-start-1 min-h-10 lg:col-start-3'
+            onClick={openOrders}
+          >
             <ReceiptText aria-hidden /> {orderLabel}
           </Button>
         </header>

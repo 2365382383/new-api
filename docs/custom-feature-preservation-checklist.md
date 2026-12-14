@@ -868,9 +868,12 @@
   已付款且可交付的 OpenAI 订单点击「已开通」后发送充值完成邮件。Gemini 订单点击「上传」，在弹窗填写交付内容，
   提交后通知买家登录下单账号或用订单号和下单邮箱查单。需人工核对的付款先通过核对。
   通知复用站内邮件发送能力。商店易支付通知的查询参数不写入应用访问日志。
+- 必须保留：商店标题旁显示 QQ/微信、Telegram 和邮箱，各联系方式的边框内有独立复制按钮。
+  Telegram 和邮箱可点击，界面文案随语言切换。我的订单列表将状态显示在商品名称右侧，空间不足时可换行。
 - 当前位置：`model/shop*.go`、`controller/shop*.go`、`router/shop.go`、`web/src/features/shop/`。
 - 验证入口：`router/shop_test.go`、`model/shop_session_test.go`、`service/shop_delivery_email_test.go`、`middleware/logger_test.go`、
-  `web/src/features/shop/__tests__/checkout.test.tsx`、`product-management.test.tsx`、`order-management.test.tsx`、`session-guide.test.tsx` 与 `session-validation.test.ts`。
+  `web/src/features/shop/__tests__/checkout.test.tsx`、`product-management.test.tsx`、`order-management.test.tsx`、
+  `session-guide.test.tsx`、`session-validation.test.ts`、`shop-contact-info.test.tsx` 与 `order-history-layout.test.tsx`。
 
 ### P-48 渠道上游模型名与重定向别名的布局
 
