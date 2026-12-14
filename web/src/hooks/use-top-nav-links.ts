@@ -70,12 +70,12 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Home'), href: '/' })
   }
 
+  links.push({ title: t('Shop'), href: '/shop' })
+
   // Console -> /dashboard (new console path)
   if (modules?.console !== false) {
     links.push({ title: t('Console'), href: '/dashboard' })
   }
-
-  links.push({ title: t('Shop'), href: '/shop' })
 
   // Pricing
   const pricing = modules?.pricing

@@ -154,30 +154,37 @@ export function Shop() {
                 onValueChange={setProductType}
                 className='min-w-0 gap-5'
               >
-                <div className='min-w-0 overflow-x-auto p-1'>
-                  <TabsList
-                    className='mx-auto flex min-h-12 w-max gap-1 rounded-xl p-1 sm:min-h-13'
-                    aria-label={t('Product type')}
-                  >
-                    {availableTypes.map((type) => {
-                      const config = shopProductTypes[type]
-                      return (
-                        <TabsTrigger
-                          key={type}
-                          value={type}
-                          className='data-active:border-primary/30 h-10 max-w-48 min-w-26 shrink-0 gap-2 px-4 text-base font-semibold sm:h-11 sm:min-w-32 sm:px-5'
-                        >
-                          <span
-                            aria-hidden
-                            className='grid size-5 shrink-0 place-items-center'
+                <div className='grid min-w-0 grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_fit-content(50%)_minmax(0,1fr)] lg:items-center lg:gap-x-4'>
+                  <div className='min-w-0 overflow-x-auto p-1 lg:col-start-2 lg:row-start-1'>
+                    <TabsList
+                      className='mx-auto flex min-h-12 w-max gap-1 rounded-xl p-1 sm:min-h-13'
+                      aria-label={t('Product type')}
+                    >
+                      {availableTypes.map((type) => {
+                        const config = shopProductTypes[type]
+                        return (
+                          <TabsTrigger
+                            key={type}
+                            value={type}
+                            className='data-active:border-primary/30 h-10 max-w-48 min-w-26 shrink-0 gap-2 px-4 text-base font-semibold sm:h-11 sm:min-w-32 sm:px-5'
                           >
-                            {getLobeIcon(config.icon)}
-                          </span>
-                          <span className='truncate'>{t(config.labelKey)}</span>
-                        </TabsTrigger>
-                      )
-                    })}
-                  </TabsList>
+                            <span
+                              aria-hidden
+                              className='grid size-5 shrink-0 place-items-center'
+                            >
+                              {getLobeIcon(config.icon)}
+                            </span>
+                            <span className='truncate'>
+                              {t(config.labelKey)}
+                            </span>
+                          </TabsTrigger>
+                        )
+                      })}
+                    </TabsList>
+                  </div>
+                  <p className='text-muted-foreground text-sm leading-relaxed font-medium wrap-anywhere lg:col-start-1 lg:row-start-1'>
+                    {t('Here for the long run, with support after you buy')}
+                  </p>
                 </div>
                 <TabsContent key={active} value={active}>
                   <div className='grid grid-cols-[min(100%,30rem)] gap-4 md:auto-rows-[minmax(12.75rem,1fr)] md:grid-cols-[repeat(auto-fill,minmax(min(100%,26.5rem),1fr))]'>
