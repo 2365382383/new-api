@@ -1,18 +1,60 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { Alert, Button, Modal } from "antd";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Alert, Button, Modal, Spin } from "antd";
 import { Link, Outlet, createHashRouter, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { canvasData, canvasRequest } from "./bridge";
 import { unsavedCanvasValues } from "./localforage-storage";
 import { restoreCanvasProject } from "./storage";
-import { useCanvasStore, type CanvasProject } from "../stores/canvas/use-canvas-store";
+import { initializeConfig } from "./config";
+import "./messages";
 
-import CanvasPage from "../pages/canvas";
-import CanvasProjectPage from "./project";
-import ImagePage from "../pages/image";
-import VideoPage from "../pages/video";
-import AssetsPage from "../pages/assets";
-import PromptsPage from "../pages/prompts";
+const CanvasPage = lazy(() => import("../pages/canvas"));
+const CanvasProjectPage = lazy(() => import("./project"));
+const ImagePage = lazy(() => import("../pages/image"));
+const VideoPage = lazy(() => import("../pages/video"));
+const AssetsPage = lazy(() => import("../pages/assets"));
+const PromptsPage = lazy(() => import("../pages/prompts"));
+
+function PageLoading() {
+  const { t } = useTranslation();
+  return (
+    <div role="status" className="flex h-full items-center justify-center gap-2">
+      <Spin />
+      <span>{t("embedded.loading")}</span>
+    </div>
+  );
+}
+
+function ConfiguredPage({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  useEffect(() => {
+    let current = true;
+    setState("loading");
+    void initializeConfig().then(
+      () => {
+        if (current) setState("ready");
+      },
+      () => {
+        if (current) setState("failed");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [attempt]);
+  if (state === "loading") return <PageLoading />;
+  if (state === "failed") {
+    return (
+      <div role="alert" className="flex h-full flex-col items-center justify-center gap-3">
+        <p>{t("embedded.configLoadFailed")}</p>
+        <Button onClick={() => setAttempt((value) => value + 1)}>{t("embedded.retry")}</Button>
+      </div>
+    );
+  }
+  return children;
+}
 
 export function UserStatusActions(props: {
   showConfig?: boolean;
@@ -189,7 +231,9 @@ function EmbeddedLayout() {
         />
       ) : null}
       <div className="min-h-0 flex-1 overflow-hidden">
-        <Outlet />
+        <Suspense fallback={<PageLoading />}>
+          <Outlet />
+        </Suspense>
       </div>
       <Modal title="生成记录" open={runs !== null} onCancel={() => setRuns(null)} footer={null}>
         {(runs ?? []).map((run) => (
@@ -225,12 +269,12 @@ function EmbeddedLayout() {
             <Button
               onClick={() =>
                 void restoreCanvasProject(project.project_id)
-                  .then((document) => {
-                    const current = useCanvasStore.getState();
-                    current.replaceProjects(
-                      [document as CanvasProject, ...current.projects],
-                      current.deletedProjects.filter((item) => item.id !== project.project_id),
-                    );
+                  .then(async (document) => {
+                    const { useCanvasStore } = await import("../stores/canvas/use-canvas-store");
+                    useCanvasStore.setState((current) => ({
+                      projects: [document, ...current.projects.filter((item) => item.id !== document.id)],
+                      deletedProjects: current.deletedProjects.filter((item) => item.id !== document.id),
+                    }));
                     setTrash(
                       (items) =>
                         items?.filter((item) => item.project_id !== project.project_id) ?? [],
@@ -249,18 +293,35 @@ function EmbeddedLayout() {
   );
 }
 
+function PageError() {
+  const { t } = useTranslation();
+  return <div role="alert" className="flex h-full items-center justify-center">{t("embedded.pageLoadFailed")}</div>;
+}
+
 export const router = createHashRouter([
   {
     element: <EmbeddedLayout />,
     children: [
-      { path: "/", element: <CanvasPage /> },
-      { path: "/canvas", element: <CanvasPage /> },
-      { path: "/canvas/:id", element: <CanvasProjectPage /> },
-      { path: "/image", element: <ImagePage /> },
-      { path: "/video", element: <VideoPage /> },
-      { path: "/assets", element: <AssetsPage /> },
-      { path: "/prompts", element: <PromptsPage /> },
-      { path: "*", element: <CanvasPage /> },
+      { path: "/", element: <CanvasPage />, errorElement: <PageError /> },
+      { path: "/canvas", element: <CanvasPage />, errorElement: <PageError /> },
+      {
+        path: "/canvas/:id",
+        element: <ConfiguredPage><CanvasProjectPage /></ConfiguredPage>,
+        errorElement: <PageError />,
+      },
+      {
+        path: "/image",
+        element: <ConfiguredPage><ImagePage /></ConfiguredPage>,
+        errorElement: <PageError />,
+      },
+      {
+        path: "/video",
+        element: <ConfiguredPage><VideoPage /></ConfiguredPage>,
+        errorElement: <PageError />,
+      },
+      { path: "/assets", element: <AssetsPage />, errorElement: <PageError /> },
+      { path: "/prompts", element: <PromptsPage />, errorElement: <PageError /> },
+      { path: "*", element: <CanvasPage />, errorElement: <PageError /> },
     ],
   },
 ]);

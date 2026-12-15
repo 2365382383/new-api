@@ -1,10 +1,9 @@
 import { create } from "zustand";
-import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
-
 import { nanoid } from "nanoid";
+
 import { localForageStorage } from "@/lib/localforage-storage";
-import { cleanupUnusedImages, ensureImagePreview, previewUrlFor, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { cleanupUnusedMedia, resolveMediaUrl } from "@/services/file-storage";
+import { resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { resolveMediaUrl } from "@/services/file-storage";
 
 export type AssetKind = "text" | "image" | "video";
 export type TextAsset = AssetBase<"text"> & { data: { content: string } };
@@ -28,111 +27,90 @@ type AssetBase<T extends AssetKind> = {
 type AssetStore = {
     hydrated: boolean;
     assets: Asset[];
-    addAsset: (asset: Omit<Asset, "id" | "createdAt" | "updatedAt">) => string;
-    updateAsset: (id: string, patch: Partial<Omit<Asset, "id" | "createdAt">>) => void;
-    removeAsset: (id: string) => void;
-    replaceAssets: (assets: Asset[]) => void;
-    cleanupImages: (extra?: unknown) => void;
+    addAsset: (asset: Omit<Asset, "id" | "createdAt" | "updatedAt">) => Promise<string>;
+    updateAsset: (id: string, patch: Partial<Omit<Asset, "id" | "createdAt">>) => Promise<void>;
+    removeAsset: (id: string) => Promise<void>;
+    replaceAssets: (assets: Asset[]) => Promise<void>;
 };
-
-// 卡片用缩略图渲染，自定义封面（远程地址或单独上传的封面）保持原样。
-export function assetCoverUrl(asset: Asset) {
-    const own = asset.kind === "image" ? asset.data.dataUrl : "";
-    const cover = asset.coverUrl || own;
-    return asset.kind === "image" && cover === own ? previewUrlFor(asset.data.storageKey) || cover : cover;
-}
 
 const ASSET_STORE_KEY = "infinite-canvas:asset_store";
-const ASSET_HYDRATION_BATCH_SIZE = 4;
-let finishAssetHydration: (() => void) | undefined;
-let failAssetHydration: ((error: unknown) => void) | undefined;
+let assetLoad: Promise<void> | undefined;
+let assetWrites = Promise.resolve();
 
-export const assetStoreHydration = new Promise<void>((resolve, reject) => {
-    finishAssetHydration = resolve;
-    failAssetHydration = reject;
-});
-void assetStoreHydration.catch(() => undefined);
+export function loadAssetCatalog() {
+    if (useAssetStore.getState().hydrated) return Promise.resolve();
+    assetLoad ??= Promise.resolve(localForageStorage.getItem(ASSET_STORE_KEY))
+        .then((value) => {
+            const assets = value ? (JSON.parse(value) as { state: { assets: Asset[] } }).state.assets.map(clearStaleAssetUrls) : [];
+            useAssetStore.setState({ assets, hydrated: true });
+        })
+        .finally(() => { assetLoad = undefined; });
+    return assetLoad;
+}
 
-const assetStorage: PersistStorage<AssetStore> = {
-    getItem: async (name) => {
-        const value = await localForageStorage.getItem(name);
-        if (!value) return null;
-        const parsed = JSON.parse(value) as StorageValue<AssetStore>;
-        const hydratedAssets: Asset[] = [];
-        const previewKeys: string[] = [];
-        for (let offset = 0; offset < parsed.state.assets.length; offset += ASSET_HYDRATION_BATCH_SIZE) {
-            const batch = parsed.state.assets.slice(offset, offset + ASSET_HYDRATION_BATCH_SIZE);
-            const hydratedBatch = await Promise.all(
-                batch.map(async (asset) => {
-                    if (asset.kind === "video" && asset.data.storageKey) {
-                        return { ...asset, data: { ...asset.data, url: await resolveMediaUrl(asset.data.storageKey, asset.data.url) } };
-                    }
-                    if (asset.kind !== "image") return asset;
-                    if (asset.data.storageKey) {
-                        previewKeys.push(asset.data.storageKey);
-                        return {
-                            ...asset,
-                            coverUrl: asset.coverUrl.startsWith("blob:") ? await resolveImageUrl(asset.data.storageKey, asset.coverUrl) : asset.coverUrl,
-                            data: { ...asset.data, dataUrl: await resolveImageUrl(asset.data.storageKey, asset.data.dataUrl) },
-                        };
-                    }
-                    if (!asset.data.dataUrl.startsWith("data:image/")) return asset;
-                    const image = await uploadImage(asset.data.dataUrl);
-                    return { ...asset, coverUrl: asset.coverUrl.startsWith("data:image/") ? image.url : asset.coverUrl, data: { ...asset.data, dataUrl: image.url, storageKey: image.storageKey, bytes: image.bytes, mimeType: image.mimeType } };
-                }),
-            );
-            hydratedAssets.push(...hydratedBatch);
+export async function hydrateAssetMedia(asset: Asset): Promise<Asset> {
+    if (asset.kind === "image" && asset.data.storageKey) {
+        const dataUrl = await resolveImageUrl(asset.data.storageKey, asset.data.dataUrl);
+        if (!dataUrl) throw new Error("Image asset is unavailable");
+        return { ...asset, data: { ...asset.data, dataUrl } };
+    }
+    if (asset.kind === "video" && asset.data.storageKey) {
+        const url = await resolveMediaUrl(asset.data.storageKey, asset.data.url);
+        if (!url) throw new Error("Video asset is unavailable");
+        return { ...asset, data: { ...asset.data, url } };
+    }
+    return asset;
+}
+
+function commitAssets(update: (assets: Asset[]) => Asset[]) {
+    // Wait for the existing catalogue before deriving a replacement. Failed
+    // reads and writes leave the displayed list available for a later retry.
+    const write = assetWrites.then(async () => {
+        await loadAssetCatalog();
+        const assets = [...update(useAssetStore.getState().assets)];
+        // Older inline images can be viewed directly. Convert them only when
+        // a catalogue edit needs to save their media references.
+        for (const [index, asset] of assets.entries()) {
+            if (asset.kind !== "image" || asset.data.storageKey || !asset.data.dataUrl.startsWith("data:image/")) continue;
+            const image = await uploadImage(asset.data.dataUrl);
+            assets[index] = {
+                ...asset,
+                coverUrl: asset.coverUrl === asset.data.dataUrl ? image.url : asset.coverUrl,
+                data: { dataUrl: image.url, storageKey: image.storageKey, width: image.width, height: image.height, bytes: image.bytes, mimeType: image.mimeType },
+            };
         }
-        parsed.state.assets = hydratedAssets;
-        for (const key of previewKeys) void ensureImagePreview(key);
-        return parsed;
-    },
-    setItem: (name, value) => localForageStorage.setItem(name, JSON.stringify(value)),
-    removeItem: (name) => localForageStorage.removeItem(name),
-};
+        const value = JSON.stringify({ state: { assets: assets.map(clearStaleAssetUrls) }, version: 0 });
+        await localForageStorage.setItem(ASSET_STORE_KEY, value);
+        useAssetStore.setState({ assets });
+    });
+    assetWrites = write.catch(() => undefined);
+    return write;
+}
 
-export const useAssetStore = create<AssetStore>()(
-    persist(
-        (set, get) => ({
-            hydrated: false,
-            assets: [],
-            addAsset: (asset) => {
-                const now = new Date().toISOString();
-                const id = nanoid();
-                set((state) => ({ assets: [{ ...asset, id, createdAt: now, updatedAt: now } as Asset, ...state.assets] }));
-                return id;
-            },
-            updateAsset: (id, patch) =>
-                set((state) => ({
-                    assets: state.assets.map((asset) => (asset.id === id ? ({ ...asset, ...patch, updatedAt: new Date().toISOString() } as Asset) : asset)),
-                })),
-            removeAsset: (id) =>
-                set((state) => {
-                    const assets = state.assets.filter((asset) => asset.id !== id);
-                    get().cleanupImages({ assets });
-                    return { assets };
-                }),
-            replaceAssets: (assets) => set({ assets }),
-            cleanupImages: (extra) => {
-                window.setTimeout(async () => {
-                    const { useCanvasStore } = await import("@/stores/canvas/use-canvas-store");
-                    await cleanupUnusedImages({ assets: get().assets, projects: useCanvasStore.getState().projects, extra });
-                    await cleanupUnusedMedia({ assets: get().assets, projects: useCanvasStore.getState().projects, extra });
-                }, 0);
-            },
-        }),
-        {
-            name: ASSET_STORE_KEY,
-            storage: assetStorage,
-            partialize: (state) => ({ assets: state.assets }) as StorageValue<AssetStore>["state"],
-            onRehydrateStorage: () => (_state, error) => {
-                if (error) {
-                    failAssetHydration?.(error);
-                    return;
-                }
-                useAssetStore.setState({ hydrated: true });
-                finishAssetHydration?.();
-            },
-        },
-    ),
-);
+export const useAssetStore = create<AssetStore>(() => ({
+    hydrated: false,
+    assets: [],
+    addAsset: async (asset) => {
+        const now = new Date().toISOString();
+        const id = nanoid();
+        await commitAssets((assets) => [{ ...asset, id, createdAt: now, updatedAt: now } as Asset, ...assets]);
+        return id;
+    },
+    updateAsset: (id, patch) =>
+        commitAssets((assets) => assets.map((asset) => (asset.id === id ? ({ ...asset, ...patch, updatedAt: new Date().toISOString() } as Asset) : asset))),
+    removeAsset: (id) => commitAssets((assets) => assets.filter((asset) => asset.id !== id)),
+    replaceAssets: (assets) => commitAssets(() => assets),
+}));
+
+function clearStaleAssetUrls(asset: Asset): Asset {
+    const coverUrl = asset.coverUrl.startsWith("blob:") ? "" : asset.coverUrl;
+    if (asset.kind === "image") {
+        const { dataUrl } = asset.data;
+        return { ...asset, coverUrl, data: { ...asset.data, dataUrl: dataUrl.startsWith("blob:") ? "" : dataUrl } };
+    }
+    if (asset.kind === "video") {
+        const { url } = asset.data;
+        return { ...asset, coverUrl, data: { ...asset.data, url: url.startsWith("blob:") ? "" : url } };
+    }
+    return asset;
+}

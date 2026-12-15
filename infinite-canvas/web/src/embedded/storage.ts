@@ -1,4 +1,5 @@
 import { canvasData, canvasRequest } from "./bridge";
+import type { CanvasProject } from "../stores/canvas/use-canvas-store";
 
 type Project = { project_id: string; revision: number; title: string; created_at: number; updated_at: number };
 type Setting = { key: string; value: string; revision: number };
@@ -8,11 +9,11 @@ const canvasKey = "infinite-canvas:canvas_store";
 const projectRevisions = new Map<string, number>();
 const documents = new Map<string, string>();
 const summaries = new Map<string, string>();
+const projectReads = new Map<string, Promise<CanvasProject>>();
 let writeQueue: Promise<unknown> = Promise.resolve();
-let projectLoad: Promise<string> | undefined;
 
-export async function restoreCanvasProject(id: string): Promise<Record<string, unknown>> {
-  const result = await canvasData<{ project: Project; document: Record<string, unknown> }>(
+export async function restoreCanvasProject(id: string): Promise<CanvasProject> {
+  const result = await canvasData<{ project: Project; document: CanvasProject }>(
     "projects.restore",
     { id },
   );
@@ -21,33 +22,48 @@ export async function restoreCanvasProject(id: string): Promise<Record<string, u
   return result.document;
 }
 
-async function loadProjects(): Promise<string> {
-  const projects: unknown[] = [];
-  let offset = 0;
-  do {
-    const page = await canvasData<Page<Project>>("projects.list", { offset });
-    for (const item of page.items) {
-      const summary = {
-        id: item.project_id, title: item.title, createdAt: new Date(item.created_at).toISOString(), updatedAt: new Date(item.updated_at).toISOString(),
-        nodes: [], connections: [], chatSessions: [], activeChatId: null, backgroundMode: "lines", showImageInfo: false,
-        viewport: { x: 0, y: 0, k: 1 }, embeddedSummary: true,
-      };
+export async function loadCanvasProjectPage(offset: number) {
+  const page = await canvasData<Page<Project>>("projects.list", { offset });
+  const projects = page.items.map((item): CanvasProject => {
+    const summary: CanvasProject = {
+      id: item.project_id,
+      title: item.title,
+      createdAt: new Date(item.created_at).toISOString(),
+      updatedAt: new Date(item.updated_at).toISOString(),
+      nodes: [],
+      connections: [],
+      chatSessions: [],
+      activeChatId: null,
+      backgroundMode: "lines",
+      showImageInfo: false,
+      viewport: { x: 0, y: 0, k: 1 },
+      embeddedSummary: true,
+    };
+    // Keep the revision associated with what the user has already read.
+    if (!projectRevisions.has(item.project_id)) {
       projectRevisions.set(item.project_id, item.revision);
       summaries.set(item.project_id, JSON.stringify(summary));
-      projects.push(summary);
     }
-    offset = page.next_offset;
-  } while (offset >= 0);
-  return JSON.stringify({ state: { projects, deletedProjects: [] }, version: 0 });
+    const previous = summaries.get(item.project_id);
+    return previous ? (JSON.parse(previous) as CanvasProject) : summary;
+  });
+  return { projects, nextProjectOffset: page.next_offset };
 }
 
-export async function loadCanvasProject(id: string): Promise<Record<string, unknown>> {
+export async function loadCanvasProject(id: string): Promise<CanvasProject> {
   const cached = documents.get(id);
-  if (cached) return JSON.parse(cached) as Record<string, unknown>;
-  const result = await canvasData<{ project: Project; document: Record<string, unknown> }>("projects.get", { id });
-  projectRevisions.set(id, result.project.revision);
-  documents.set(id, JSON.stringify(result.document));
-  return result.document;
+  if (cached) return JSON.parse(cached) as CanvasProject;
+  const pending = projectReads.get(id);
+  if (pending) return pending;
+  const request = canvasData<{ project: Project; document: CanvasProject }>("projects.get", { id })
+    .then((result) => {
+      projectRevisions.set(id, result.project.revision);
+      documents.set(id, JSON.stringify(result.document));
+      return result.document;
+    })
+    .finally(() => projectReads.delete(id));
+  projectReads.set(id, request);
+  return request;
 }
 
 async function saveProjects(value: string): Promise<void> {
@@ -113,8 +129,8 @@ class CanvasStorage {
   async getItem<T>(key: string): Promise<T | null> {
     if (this.ephemeral()) return (this.memory.get(key) as T) ?? null;
     if (this.namespace === "app_state" && key === canvasKey) {
-      projectLoad ??= loadProjects();
-      return (await projectLoad) as T;
+      const page = await loadCanvasProjectPage(0);
+      return JSON.stringify({ state: { ...page, deletedProjects: [] }, version: 0 }) as T;
     }
     if (this.isMedia()) {
       const response = await canvasRequest("assets.content", { id: key });
@@ -142,7 +158,6 @@ class CanvasStorage {
     }
     const persist = async () => {
       if (this.namespace === "app_state" && key === canvasKey) {
-        await projectLoad;
         await saveProjects(String(value));
         return;
       }
@@ -155,8 +170,7 @@ class CanvasStorage {
       });
       this.revisions.set(key, record.revision);
     };
-    // Preserve write order; a rejected write remains visible to the caller,
-    // but must not permanently poison subsequent saves.
+    // Preserve write order while allowing subsequent saves after a failure.
     const operation = writeQueue.then(persist);
     writeQueue = operation.catch(() => undefined);
     await operation;
@@ -215,6 +229,17 @@ class CanvasStorage {
     iterator: (value: T, key: string, iteration: number) => R | undefined,
   ): Promise<R | undefined> {
     let index = 0;
+    if (!this.ephemeral() && !this.isMedia() && this.namespace !== "app_state") {
+      const rows = await canvasData<Setting[]>("state.list", { namespace: this.namespace });
+      for (const row of rows) {
+        if (row.revision > (this.revisions.get(row.key) ?? 0)) {
+          this.revisions.set(row.key, row.revision);
+        }
+        const result = iterator(JSON.parse(row.value) as T, row.key, ++index);
+        if (result !== undefined) return result;
+      }
+      return undefined;
+    }
     for (const key of await this.keys()) {
       const value = await this.getItem<T>(key);
       const result = iterator(value as T, key, ++index);

@@ -7,6 +7,7 @@ export type UploadedFile = { url: string; storageKey: string; bytes: number; mim
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "media_files" });
 const objectUrls = new Map<string, string>();
+const mediaReads = new Map<string, Promise<Blob | null>>();
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
@@ -22,15 +23,21 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
+    const blob = await getMediaBlob(storageKey);
     if (!blob) return fallback;
-    const url = URL.createObjectURL(blob);
+    const url = objectUrls.get(storageKey) ?? URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
 }
 
-export async function getMediaBlob(storageKey: string) {
-    return store.getItem<Blob>(storageKey);
+export function getMediaBlob(storageKey: string) {
+    const url = objectUrls.get(storageKey);
+    if (url) return fetch(url).then((response) => response.blob());
+    const pending = mediaReads.get(storageKey);
+    if (pending) return pending;
+    const read = store.getItem<Blob>(storageKey).finally(() => mediaReads.delete(storageKey));
+    mediaReads.set(storageKey, read);
+    return read;
 }
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {
@@ -49,22 +56,6 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
             await store.removeItem(key);
         }),
     );
-}
-
-export async function cleanupUnusedMedia(usedData: unknown) {
-    const usedKeys = collectMediaStorageKeys(usedData);
-    const unused: string[] = [];
-    await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
-    });
-    await Promise.all(unused.map((key) => store.removeItem(key)));
-}
-
-export function collectMediaStorageKeys(value: unknown, keys = new Set<string>()) {
-    if (!value || typeof value !== "object") return keys;
-    if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.includes(":")) keys.add(value.storageKey);
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectMediaStorageKeys(child, keys)) : collectMediaStorageKeys(item, keys)));
-    return keys;
 }
 
 function readVideoMeta(url: string) {

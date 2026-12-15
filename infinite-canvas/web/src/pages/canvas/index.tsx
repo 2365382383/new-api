@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { App, Button } from "antd";
 import { Download, FileUp, Plus } from "lucide-react";
@@ -10,10 +10,12 @@ import { setImageBlob } from "@/services/image-storage";
 import { CanvasDeleteProjectsDialog } from "@/components/canvas/canvas-delete-projects-dialog";
 import { CanvasProjectCard } from "@/components/canvas/canvas-project-card";
 import type { CanvasExportFile } from "@/types/canvas-export";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import { flushCanvasProjectChanges, loadCanvasProjects, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
 import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
+import { loadCanvasProjectPage } from "../../embedded/storage";
+import "../../embedded/messages";
 
 export default function CanvasPage() {
     const { message } = App.useApp();
@@ -24,6 +26,9 @@ export default function CanvasPage() {
     const autoOpenRef = useRef(false);
     const hydrated = useCanvasStore((state) => state.hydrated);
     const projects = useCanvasStore((state) => state.projects);
+    const nextProjectOffset = useCanvasStore((state) => state.nextProjectOffset);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const [loadingPages, setLoadingPages] = useState(false);
     const createProject = useCanvasStore((state) => state.createProject);
     const importProject = useCanvasStore((state) => state.importProject);
     const selectedIds = useCanvasUiStore((state) => state.selectedProjectIds);
@@ -37,6 +42,51 @@ export default function CanvasPage() {
         navigate(`/canvas/${id}${agentQuery}${agentHash}`, { replace: Boolean(agentHash) });
     };
     const createAndEnter = () => enterProject(createProject(t("canvas.defaultTitle", { count: projects.length + 1 })));
+    const loadProjects = useCallback(() => {
+        setLoadFailed(false);
+        void loadCanvasProjects().catch(() => setLoadFailed(true));
+    }, []);
+
+    const loadMoreProjects = async () => {
+        setLoadingPages(true);
+        try {
+            await flushCanvasProjectChanges();
+            const { nextProjectOffset: offset, deletedProjects } = useCanvasStore.getState();
+            if (offset < 0) return;
+            const page = await loadCanvasProjectPage(offset);
+            useCanvasStore.setState((state) => {
+                const knownIds = new Set([...state.projects, ...state.deletedProjects].map((project) => project.id));
+                return {
+                    projects: [...state.projects, ...page.projects.filter((project) => !knownIds.has(project.id))],
+                    nextProjectOffset: state.deletedProjects === deletedProjects ? page.nextProjectOffset : state.nextProjectOffset,
+                };
+            });
+        } catch {
+            message.error(t("embedded.projectLoadFailed"));
+        } finally {
+            setLoadingPages(false);
+        }
+    };
+
+    const selectAllForDeletion = async () => {
+        setLoadingPages(true);
+        try {
+            await flushCanvasProjectChanges();
+            const ids = new Set(useCanvasStore.getState().projects.map((project) => project.id));
+            let offset = useCanvasStore.getState().nextProjectOffset >= 0 ? 0 : -1;
+            while (offset >= 0) {
+                const page = await loadCanvasProjectPage(offset);
+                for (const project of page.projects) ids.add(project.id);
+                offset = page.nextProjectOffset;
+            }
+            for (const project of useCanvasStore.getState().deletedProjects) ids.delete(project.id);
+            setDeleteIds([...ids]);
+        } catch {
+            message.error(t("embedded.projectLoadFailed"));
+        } finally {
+            setLoadingPages(false);
+        }
+    };
     const importCanvas = async (file?: File) => {
         if (!file) return;
         try {
@@ -62,6 +112,8 @@ export default function CanvasPage() {
             if (inputRef.current) inputRef.current.value = "";
         }
     };
+
+    useEffect(loadProjects, [loadProjects]);
 
     useEffect(() => {
         if (!hydrated || autoOpenRef.current || (mode !== "new" && mode !== "recent")) return;
@@ -91,7 +143,7 @@ export default function CanvasPage() {
                             </>
                         ) : null}
                         {projects.length ? (
-                            <Button disabled={!hydrated} onClick={() => setDeleteIds(projects.map((project) => project.id))}>
+                            <Button disabled={!hydrated || loadingPages} onClick={() => void selectAllForDeletion()}>
                                 {t("canvas.deleteAll")}
                             </Button>
                         ) : null}
@@ -104,7 +156,12 @@ export default function CanvasPage() {
                     </div>
                 </header>
 
-                {!hydrated ? (
+                {loadFailed ? (
+                    <section role="alert" className="flex min-h-[360px] flex-col items-center justify-center gap-3">
+                        <p>{t("embedded.projectLoadFailed")}</p>
+                        <Button onClick={loadProjects}>{t("embedded.retry")}</Button>
+                    </section>
+                ) : !hydrated ? (
                     <section className="flex min-h-[360px] items-center justify-center border-y border-stone-200 text-sm text-stone-500 dark:border-stone-800">{t("canvas.loading")}</section>
                 ) : projects.length ? (
                     <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
@@ -121,6 +178,11 @@ export default function CanvasPage() {
                         </Button>
                     </section>
                 )}
+                {hydrated && nextProjectOffset >= 0 ? (
+                    <Button className="self-center" loading={loadingPages} onClick={() => void loadMoreProjects()}>
+                        {t("embedded.loadMore")}
+                    </Button>
+                ) : null}
             </div>
 
             <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files?.[0])} />

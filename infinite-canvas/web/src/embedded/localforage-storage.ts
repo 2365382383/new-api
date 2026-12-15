@@ -16,6 +16,7 @@ export const localForageStorage: StateStorage = {
           detail: error instanceof Error ? error.message : "画布保存失败",
         }),
       );
+      throw error;
     }
   },
   removeItem: (key) => storage.removeItem(key),

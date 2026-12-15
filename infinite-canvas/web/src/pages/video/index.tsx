@@ -1,22 +1,20 @@
 import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, LoaderCircle, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, VideoIcon } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type DragEvent } from "react";
 import { App, Button, Checkbox, Drawer, Empty, Input, Modal, Tag, Typography } from "antd";
 import localforage from "localforage";
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
-import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { ModelPicker } from "@/components/model-picker";
-import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
 import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoSizeLabel } from "@/components/video-settings-panel";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { clampVideoSeconds } from "@/lib/media-size";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { deleteStoredMedia, resolveMediaUrl } from "@/services/file-storage";
-import { resolveImageUrl, ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
+import { resolveImageUrl, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
 import { createVideoGenerationTask, isVideoTaskFailed, storeGeneratedVideo, waitForVideoGenerationTask, type VideoGenerationTask } from "@/services/api/video";
-import { useAssetStore } from "@/stores/use-asset-store";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import { boolConfig, modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -65,8 +63,9 @@ type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vqu
 
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 
-const LOG_STORE_KEY = "infinite-canvas:video_generation_logs";
 const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+const AssetPickerModal = lazy(() => import("@/components/canvas/asset-picker-modal").then((module) => ({ default: module.AssetPickerModal })));
+const PromptSelectDialog = lazy(() => import("@/components/prompts/prompt-select-dialog").then((module) => ({ default: module.PromptSelectDialog })));
 
 export default function VideoPage() {
     const { message } = App.useApp();
@@ -80,7 +79,6 @@ export default function VideoPage() {
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const [prompt, setPrompt] = useState("");
     const [references, setReferences] = useState<ReferenceImage[]>([]);
     const [results, setResults] = useState<GenerationResult[]>([]);
@@ -94,6 +92,10 @@ export default function VideoPage() {
     const [elapsedMs, setElapsedMs] = useState(0);
     const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
+    const [previewStatus, setPreviewStatus] = useState<"idle" | "loading" | "failed">("idle");
+    const [historyFailed, setHistoryFailed] = useState(false);
+    const previewRequestRef = useRef(0);
+    const previewLogId = useRef<string | null>(null);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [referenceDragTarget, setReferenceDragTarget] = useState(false);
     const [autoRunToken, setAutoRunToken] = useState(0);
@@ -104,7 +106,7 @@ export default function VideoPage() {
     const agentTaskIdRef = useRef<string | undefined>(undefined);
 
     const model = effectiveConfig.videoModel || effectiveConfig.model;
-    const canGenerate = Boolean(prompt.trim());
+    const canGenerate = Boolean(prompt.trim()) && previewStatus === "idle";
     const deletableSelectedLogCount = getDeletableVideoLogIds(logs, selectedLogIds).length;
 
     useEffect(() => {
@@ -118,6 +120,7 @@ export default function VideoPage() {
         activeLogPollsRef.current = polls;
         void refreshLogs();
         return () => {
+            previewRequestRef.current += 1;
             activeLogPollsRef.current = null;
             for (const controller of polls.values()) controller.abort();
             polls.clear();
@@ -186,6 +189,9 @@ export default function VideoPage() {
             return;
         }
         setElapsedMs(0);
+        previewRequestRef.current += 1;
+        previewLogId.current = null;
+        setPreviewStatus("idle");
         setRunning(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
         setPreviewLog(null);
@@ -230,6 +236,7 @@ export default function VideoPage() {
     }, [autoRunToken]);
 
     const buildRequestSnapshot = () => {
+        if (previewStatus !== "idle") return null;
         const text = prompt.trim();
         if (!text) {
             message.error(t("videoWorkbench.promptRequired"));
@@ -251,8 +258,9 @@ export default function VideoPage() {
         saveAs(video.url, "video.mp4");
     };
 
-    const saveResultToAssets = (video: GeneratedVideo) => {
-        addAsset({
+    const saveResultToAssets = async (video: GeneratedVideo) => {
+        const { useAssetStore } = await import("@/stores/use-asset-store");
+        await useAssetStore.getState().addAsset({
             kind: "video",
             title: t("videoWorkbench.resultTitle"),
             coverUrl: "",
@@ -275,6 +283,9 @@ export default function VideoPage() {
     };
 
     const createSession = () => {
+        previewRequestRef.current += 1;
+        previewLogId.current = null;
+        setPreviewStatus("idle");
         setPrompt("");
         setReferences([]);
         setResults([]);
@@ -297,8 +308,13 @@ export default function VideoPage() {
         const mediaKeys = selectedLogs
             .map((log) => log.video?.storageKey)
             .filter((key): key is string => Boolean(key));
-        void Promise.all([deleteStoredMedia(mediaKeys), ...deletableIds.map((id) => logStore.removeItem(id))]).then(() => refreshLogs());
+        void Promise.all([deleteStoredMedia(mediaKeys), ...deletableIds.map((id) => logStore.removeItem(id))])
+            .then(() => refreshLogs())
+            .catch((error: Error) => message.error(error.message));
         if (previewLog && deletableIdSet.has(previewLog.id)) {
+            previewRequestRef.current += 1;
+            previewLogId.current = null;
+            setPreviewStatus("idle");
             setPreviewLog(null);
             setResults([]);
         }
@@ -313,10 +329,15 @@ export default function VideoPage() {
 
     const refreshLogs = async (resumePending = true) => {
         const polls = activeLogPollsRef.current;
-        const nextLogs = await readStoredLogs();
-        if (!polls || activeLogPollsRef.current !== polls) return;
-        setLogs(nextLogs);
-        if (resumePending) resumePendingLogs(nextLogs);
+        try {
+            const nextLogs = await readStoredLogs();
+            if (!polls || activeLogPollsRef.current !== polls) return;
+            setLogs(nextLogs);
+            setHistoryFailed(false);
+            if (resumePending) resumePendingLogs(nextLogs);
+        } catch {
+            if (polls && activeLogPollsRef.current === polls) setHistoryFailed(true);
+        }
     };
 
     const resumePendingLogs = (items: GenerationLog[]) => {
@@ -332,7 +353,9 @@ export default function VideoPage() {
         polls.set(log.id, controller);
         setRunning(true);
         setStartedAt((value) => value || performance.now());
-        setResults((value) => (value.length ? value : [{ id: log.id, status: "pending" }]));
+        if (!previewLogId.current || previewLogId.current === log.id) {
+            setResults((value) => (value.length ? value : [{ id: log.id, status: "pending" }]));
+        }
         const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
         try {
             const result = await waitForVideoGenerationTask(configOverride || taskConfig, log.task, { signal: controller.signal });
@@ -348,7 +371,9 @@ export default function VideoPage() {
                 bytes: stored.bytes,
                 mimeType: stored.mimeType,
             };
-            setResults([{ id: nextVideo.id, status: "success", video: nextVideo }]);
+            if (!previewLogId.current || previewLogId.current === log.id) {
+                setResults([{ id: nextVideo.id, status: "success", video: nextVideo }]);
+            }
             if (agentTaskId) updateAgentTask(agentTaskId, { status: "succeeded", successCount: 1, failCount: 0, error: undefined });
             await saveLog({ ...log, status: "success", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined });
             if (!controller.signal.aborted) message.success(t("videoWorkbench.generated"));
@@ -356,7 +381,9 @@ export default function VideoPage() {
             if (controller.signal.aborted) return;
             const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
             if (isVideoTaskFailed(error)) {
-                setResults([{ id: log.id, status: "failed", error: errorMessage }]);
+                if (!previewLogId.current || previewLogId.current === log.id) {
+                    setResults([{ id: log.id, status: "failed", error: errorMessage }]);
+                }
                 if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
                 await saveLog({ ...log, status: "failed", durationMs: Date.now() - log.createdAt, error: errorMessage });
             }
@@ -370,11 +397,15 @@ export default function VideoPage() {
         }
     };
 
-    const previewGenerationLog = (log: GenerationLog) => {
+    const previewGenerationLog = async (log: GenerationLog) => {
+        const requestId = ++previewRequestRef.current;
+        previewLogId.current = log.id;
         setPreviewLog(log);
+        setPreviewStatus("loading");
         setLogsOpen(false);
         setPrompt(log.prompt);
-        setReferences(log.references || []);
+        setReferences([]);
+        setResults(log.status === "pending" ? [{ id: log.id, status: "pending" }] : []);
         if (log.config.videoModel || log.model) updateConfig("videoModel", log.config.videoModel || log.model);
         if (log.config.size) updateConfig("size", log.config.size);
         if (log.config.vquality) updateConfig("vquality", log.config.vquality);
@@ -382,15 +413,34 @@ export default function VideoPage() {
         if (log.config.videoGenerateAudio) updateConfig("videoGenerateAudio", log.config.videoGenerateAudio);
         if (log.config.videoWatermark) updateConfig("videoWatermark", log.config.videoWatermark);
         if (log.config.videoMode) updateConfig("videoMode", log.config.videoMode);
-        setResults(log.status === "pending" ? [{ id: log.id, status: "pending" }] : log.video ? [{ id: log.video.id, status: "success", video: log.video }] : [{ id: log.id, status: "failed", error: log.error || t("workbench.generationFailed") }]);
         if (log.status === "pending") void pollGenerationLog(log);
+        try {
+            const [restoredReferences, url] = await Promise.all([
+                Promise.all(log.references.map(async (item) => ({ ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) }))),
+                log.video && log.status !== "pending" ? resolveMediaUrl(log.video.storageKey, log.video.url) : "",
+            ]);
+            if (requestId !== previewRequestRef.current) return;
+            if (restoredReferences.some((item) => !item.dataUrl) || (log.status === "success" && log.video && !url)) {
+                setPreviewStatus("failed");
+                return;
+            }
+            setReferences(restoredReferences);
+            if (log.status !== "pending") {
+                setResults(log.video && url
+                    ? [{ id: log.video.id, status: "success", video: { ...log.video, url } }]
+                    : [{ id: log.id, status: "failed", error: log.error || t("workbench.generationFailed") }]);
+            }
+            setPreviewStatus("idle");
+        } catch {
+            if (requestId === previewRequestRef.current) setPreviewStatus("failed");
+        }
     };
 
     return (
         <div className="flex h-full flex-col overflow-hidden bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
             <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-[300px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[320px_minmax(0,1fr)]">
                 <aside className="thin-scrollbar hidden min-h-0 overflow-y-auto rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:block">
-                    <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
+                    <LogPanel logs={logs} onRetryLoad={historyFailed ? () => void refreshLogs() : undefined} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
                 </aside>
 
                 <section className="grid gap-3 lg:min-h-0 lg:overflow-hidden xl:grid-cols-[420px_minmax(0,1fr)]">
@@ -485,9 +535,13 @@ export default function VideoPage() {
                             <h2 className="text-xl font-semibold">{t("workbench.results")}</h2>
                             {running ? <Tag className="m-0 px-2 py-1">{t("workbench.waiting", { time: formatDuration(elapsedMs) })}</Tag> : null}
                         </div>
-                        {results.length ? (
+                        {previewStatus === "failed" && previewLog ? (
+                            <FailedVideoCard error={t("embedded.mediaLoadFailed")} onRetry={() => void previewGenerationLog(previewLog)} />
+                        ) : previewStatus === "loading" ? (
+                            <div role="status"><PendingVideoCard reading /></div>
+                        ) : results.length ? (
                             <div className="grid gap-4">
-                                {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />))}
+                                {results.map((result) => (result.status === "success" && result.video ? <ResultVideoCard key={result.id} video={result.video} onDownload={downloadVideo} onSaveAsset={(video) => saveResultToAssets(video).catch((error: Error) => message.error(error.message))} /> : result.status === "failed" ? <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={retryResult} /> : <PendingVideoCard key={result.id} />))}
                             </div>
                         ) : (
                             <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
@@ -510,15 +564,15 @@ export default function VideoPage() {
                 }}
             />
             <Drawer title={t("workbench.logs")} placement="bottom" size="large" open={logsOpen} onClose={() => setLogsOpen(false)}>
-                <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
+                <LogPanel logs={logs} onRetryLoad={historyFailed ? () => void refreshLogs() : undefined} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
             </Drawer>
             <Drawer title={t("workbench.settings")} placement="bottom" height="82vh" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
                 <div className="grid grid-cols-2 gap-3 pb-4">
                     <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
                 </div>
             </Drawer>
-            <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
-            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
+            {promptDialogOpen ? <Suspense fallback={null}><PromptSelectDialog open onOpenChange={setPromptDialogOpen} onSelect={setPrompt} /></Suspense> : null}
+            {assetPickerOpen ? <Suspense fallback={null}><AssetPickerModal open defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload).catch((error: Error) => message.error(error.message))} onClose={() => setAssetPickerOpen(false)} /></Suspense> : null}
             <Modal title={t("workbench.deleteLogs")} open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
                 {t("workbench.deleteLogsConfirm", { count: deletableSelectedLogCount })}
             </Modal>
@@ -569,13 +623,13 @@ function ResultVideoCard({ video, onDownload, onSaveAsset }: { video: GeneratedV
     );
 }
 
-function PendingVideoCard() {
+function PendingVideoCard({ reading = false }: { reading?: boolean }) {
     const { t } = useTranslation();
     return (
         <div className="relative aspect-video overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
                 <LoaderCircle className="size-6 animate-spin" />
-                <span>{t("workbench.generating")}</span>
+                <span>{t(reading ? "embedded.readingResult" : "workbench.generating")}</span>
             </div>
         </div>
     );
@@ -602,6 +656,7 @@ function FailedVideoCard({ error, onRetry }: { error: string; onRetry: () => voi
 
 function LogPanel({
     logs,
+    onRetryLoad,
     selectedLogIds,
     activeLogId,
     onSelectedLogIdsChange,
@@ -610,6 +665,7 @@ function LogPanel({
     onPreviewLog,
 }: {
     logs: GenerationLog[];
+    onRetryLoad?: () => void;
     selectedLogIds: string[];
     activeLogId?: string;
     onSelectedLogIdsChange: (ids: string[]) => void;
@@ -644,7 +700,12 @@ function LogPanel({
                 {logs.map((log) => (
                     <LogCard key={log.id} log={log} selected={deletableSelectedLogIds.includes(log.id)} active={activeLogId === log.id} onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))} onClick={() => onPreviewLog(log)} />
                 ))}
-                {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">{t("workbench.noLogs")}</div> : null}
+                {onRetryLoad ? (
+                    <div role="alert" className="space-y-2 text-sm">
+                        <p>{t("embedded.historyLoadFailed")}</p>
+                        <Button size="small" onClick={onRetryLoad}>{t("embedded.retry")}</Button>
+                    </div>
+                ) : !logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">{t("workbench.noLogs")}</div> : null}
             </div>
         </>
     );
@@ -678,26 +739,14 @@ function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: Ge
 }
 
 async function readStoredLogs() {
-    if (typeof window === "undefined") return [];
-    try {
-        const logs: GenerationLog[] = [];
-        await logStore.iterate<GenerationLog, void>((value) => {
-            logs.push(value);
-        });
-        return (await Promise.all(logs.map(normalizeLog))).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    } catch {
-        return [];
-    }
+    const logs: GenerationLog[] = [];
+    await logStore.iterate<GenerationLog, void>((value) => {
+        logs.push(normalizeLog(value));
+    });
+    return logs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
 }
 
-async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog> {
-    const video = log.video?.storageKey ? { ...log.video, url: await resolveMediaUrl(log.video.storageKey, log.video.url) } : log.video;
-    const references = await Promise.all(
-        (log.references || []).map(async (item) => {
-            void ensureImagePreview(item.storageKey);
-            return { ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) };
-        }),
-    );
+function normalizeLog(log: Partial<GenerationLog>): GenerationLog {
     const config = normalizeLogConfig(log);
     const wasLocalTimeout =
         log.status === "failed" &&
@@ -713,14 +762,14 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         time: log.time || new Date().toLocaleString(i18n.resolvedLanguage, { hour12: false }),
         model: log.model || config.videoModel || "",
         config,
-        references,
+        references: log.references || [],
         durationMs: log.durationMs || 0,
         size: log.size || config.size || "",
         resolution: normalizeResolution(log.resolution || config.vquality || ""),
         seconds: log.seconds || config.videoSeconds || "",
         status: wasLocalTimeout ? "pending" : log.status || "success",
         task: log.task,
-        video,
+        video: log.video,
         error: wasLocalTimeout ? undefined : log.error,
     };
 }

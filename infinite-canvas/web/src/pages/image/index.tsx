@@ -1,7 +1,7 @@
 import { imageFailure, persistCanvasGeneratedImage, recoverGeneratedImage, type CanvasImageFailure } from "../../embedded/image-api";
 import "../../embedded/messages";
 import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, ImagePlus, LoaderCircle, PenLine, Plus, SlidersHorizontal, Sparkles, Trash2, Upload } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { App, Button, Checkbox, Drawer, Empty, Image, Input, Modal, Tag, Tooltip, Typography } from "antd";
 import localforage from "localforage";
 import { saveAs } from "file-saver";
@@ -9,8 +9,7 @@ import { useTranslation } from "react-i18next";
 
 import { ImageSettingsPanel } from "@/components/image-settings-panel";
 import { ModelPicker } from "@/components/model-picker";
-import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
-import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { imageReferenceLabel } from "@/lib/image-reference-prompt";
 import { modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
@@ -18,8 +17,8 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import { nanoid } from "nanoid";
 import { formatBytes, formatDuration } from "@/lib/image-utils";
 import { requestEdit, requestGeneration } from "@/services/api/image";
-import { deleteStoredImages, ensureImagePreview, getImagePreviewRevision, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
-import { useAssetStore } from "@/stores/use-asset-store";
+import { deleteStoredImages, getImagePreviewRevision, previewUrlFor, resolveImageUrl, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
+import { useVisibleImagePreview } from "@/hooks/use-visible-image-preview";
 import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
@@ -68,9 +67,10 @@ type GenerationLogConfig = Pick<AiConfig, "model" | "imageModel" | "quality" | "
 
 type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
 
-const LOG_STORE_KEY = "infinite-canvas:image_generation_logs";
 const RESULT_ACTION_BUTTON_CLASS = "min-w-0 px-1.5 [&_.ant-btn-icon]:shrink-0 [&>span:last-child]:min-w-0 [&>span:last-child]:truncate";
 const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
+const AssetPickerModal = lazy(() => import("@/components/canvas/asset-picker-modal").then((module) => ({ default: module.AssetPickerModal })));
+const PromptSelectDialog = lazy(() => import("@/components/prompts/prompt-select-dialog").then((module) => ({ default: module.PromptSelectDialog })));
 
 export default function ImagePage() {
     const { message } = App.useApp();
@@ -83,7 +83,6 @@ export default function ImagePage() {
     const updateConfig = useConfigStore((state) => state.updateConfig);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
-    const addAsset = useAssetStore((state) => state.addAsset);
     const [prompt, setPrompt] = useState("");
     const [references, setReferences] = useState<ReferenceImage[]>([]);
     const [results, setResults] = useState<GenerationResult[]>([]);
@@ -97,6 +96,9 @@ export default function ImagePage() {
     const [elapsedMs, setElapsedMs] = useState(0);
     const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
     const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
+    const [previewStatus, setPreviewStatus] = useState<"idle" | "loading" | "failed">("idle");
+    const [historyFailed, setHistoryFailed] = useState(false);
+    const previewRequestRef = useRef(0);
     const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
     const [isReferenceDragActive, setIsReferenceDragActive] = useState(false);
     const [autoRunToken, setAutoRunToken] = useState(0);
@@ -108,7 +110,7 @@ export default function ImagePage() {
     const failureDetails = useRef<CanvasImageFailure[]>([]);
 
     const model = effectiveConfig.imageModel || effectiveConfig.model;
-    const canGenerate = Boolean(prompt.trim());
+    const canGenerate = Boolean(prompt.trim()) && previewStatus === "idle";
     const generationCount = Math.max(1, Math.min(10, Number(config.count) || 1));
 
     useEffect(() => {
@@ -119,6 +121,7 @@ export default function ImagePage() {
 
     useEffect(() => {
         void refreshLogs();
+        return () => { previewRequestRef.current += 1; };
     }, []);
 
     const addReferences = async (files?: FileList | null) => {
@@ -176,6 +179,8 @@ export default function ImagePage() {
         }
 
         failureDetails.current = [];
+        previewRequestRef.current += 1;
+        setPreviewStatus("idle");
         setElapsedMs(0);
         setRunning(true);
         if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
@@ -254,7 +259,8 @@ export default function ImagePage() {
 
     const saveResultToAssets = async (image: GeneratedImage, index: number) => {
         const stored = await uploadImage(image.dataUrl);
-        addAsset({
+        const { useAssetStore } = await import("@/stores/use-asset-store");
+        await useAssetStore.getState().addAsset({
             kind: "image",
             title: t("imageWorkbench.resultTitle", { count: index + 1 }),
             coverUrl: stored.url,
@@ -279,6 +285,8 @@ export default function ImagePage() {
     };
 
     const createSession = () => {
+        previewRequestRef.current += 1;
+        setPreviewStatus("idle");
         setPrompt("");
         setReferences([]);
         setResults([]);
@@ -290,8 +298,12 @@ export default function ImagePage() {
 
     const deleteSelectedLogs = () => {
         const imageKeys = logs.filter((log) => selectedLogIds.includes(log.id)).flatMap((log) => log.images.map((image) => image.storageKey).filter((key): key is string => Boolean(key)));
-        void Promise.all([deleteStoredImages(imageKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))]).then(refreshLogs);
+        void Promise.all([deleteStoredImages(imageKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))])
+            .then(refreshLogs)
+            .catch((error: Error) => message.error(error.message));
         if (previewLog && selectedLogIds.includes(previewLog.id)) {
+            previewRequestRef.current += 1;
+            setPreviewStatus("idle");
             setPreviewLog(null);
             setResults([]);
         }
@@ -308,13 +320,23 @@ export default function ImagePage() {
         }
     };
 
-    const refreshLogs = async () => setLogs(await readStoredLogs());
+    const refreshLogs = async () => {
+        try {
+            setLogs(await readStoredLogs());
+            setHistoryFailed(false);
+        } catch {
+            setHistoryFailed(true);
+        }
+    };
 
     const previewGenerationLog = async (log: GenerationLog) => {
+        const requestId = ++previewRequestRef.current;
         setPreviewLog(log);
+        setPreviewStatus("loading");
         setLogsOpen(false);
         setPrompt(log.prompt);
-        setReferences(log.references || []);
+        setReferences([]);
+        setResults([]);
         if (log.config.imageAspectRatio) updateConfig("imageAspectRatio", log.config.imageAspectRatio);
         if (log.config.imageResolution) updateConfig("imageResolution", log.config.imageResolution);
         if (log.config.imageOutputFormat) updateConfig("imageOutputFormat", log.config.imageOutputFormat);
@@ -324,10 +346,32 @@ export default function ImagePage() {
         if (log.config.quality) updateConfig("quality", log.config.quality);
         if (log.config.size) updateConfig("size", log.config.size);
         if (log.config.count) updateConfig("count", log.config.count);
-        setResults([...log.images.map((image): GenerationResult => ({ id: image.id, status: "success", image })), ...(log.failures || []).map((failure): GenerationResult => ({ id: nanoid(), status: "failed", error: [failure.error, failure.requestId, failure.runId].filter(Boolean).join(" · ") }))]);
+        try {
+            const [restoredReferences, images] = await Promise.all([
+                Promise.all(log.references.map(async (item) => ({ ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) }))),
+                Promise.all(log.images.map(async (item) => ({
+                    ...item,
+                    dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl || (!item.storageKey && item.runId ? await recoverGeneratedImage(item.runId).catch(() => "") : "")),
+                }))),
+            ]);
+            if (requestId !== previewRequestRef.current) return;
+            if (restoredReferences.some((item) => !item.dataUrl) || images.some((image) => image.storageKey && !image.dataUrl)) {
+                setPreviewStatus("failed");
+                return;
+            }
+            setReferences(restoredReferences);
+            setResults([
+                ...images.map((image): GenerationResult => ({ id: image.id, status: "success", image })),
+                ...(log.failures || []).map((failure): GenerationResult => ({ id: nanoid(), status: "failed", error: [failure.error, failure.requestId, failure.runId].filter(Boolean).join(" · ") })),
+            ]);
+            setPreviewStatus("idle");
+        } catch {
+            if (requestId === previewRequestRef.current) setPreviewStatus("failed");
+        }
     };
 
     const buildRequestSnapshot = () => {
+        if (previewStatus !== "idle") return null;
         const text = prompt.trim();
         if (!text) {
             message.error(t("imageWorkbench.promptRequired"));
@@ -424,6 +468,7 @@ export default function ImagePage() {
                 <aside className="thin-scrollbar hidden min-h-0 overflow-y-auto rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:block">
                     <LogPanel
                         logs={logs}
+                        onRetryLoad={historyFailed ? () => void refreshLogs() : undefined}
                         selectedLogIds={selectedLogIds}
                         activeLogId={previewLog?.id}
                         onSelectedLogIdsChange={setSelectedLogIds}
@@ -554,11 +599,15 @@ export default function ImagePage() {
                             </div>
                             {running ? <Tag className="m-0 px-2 py-1">{t("workbench.waiting", { time: formatDuration(elapsedMs) })}</Tag> : null}
                         </div>
-                        {results.length ? (
+                        {previewStatus === "failed" && previewLog ? (
+                            <FailedImageCard error={t("embedded.mediaLoadFailed")} onRetry={() => void previewGenerationLog(previewLog)} />
+                        ) : previewStatus === "loading" ? (
+                            <div role="status"><PendingImageCard reading /></div>
+                        ) : results.length ? (
                             <div className="grid gap-4 sm:grid-cols-2 2xl:grid-cols-3">
                                 {results.map((result, index) =>
                                     result.status === "success" && result.image ? (
-                                        <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={saveResultToAssets} savingDisabled={running} onRetrySave={(image) => retryImageSave(index, image)} />
+                                        <ResultImageCard key={result.id} image={result.image} index={index} onEdit={addResultToReferences} onDownload={downloadImage} onSaveAsset={(image, index) => saveResultToAssets(image, index).catch((error: Error) => message.error(error.message))} savingDisabled={running} onRetrySave={(image) => retryImageSave(index, image)} />
                                     ) : result.status === "failed" ? (
                                         <FailedImageCard key={result.id} error={result.error || t("workbench.generationFailed")} onRetry={() => retryResult(index)} />
                                     ) : (
@@ -589,6 +638,7 @@ export default function ImagePage() {
             <Drawer title={t("workbench.logs")} placement="bottom" size="large" open={logsOpen} onClose={() => setLogsOpen(false)}>
                 <LogPanel
                     logs={logs}
+                    onRetryLoad={historyFailed ? () => void refreshLogs() : undefined}
                     selectedLogIds={selectedLogIds}
                     activeLogId={previewLog?.id}
                     onSelectedLogIdsChange={setSelectedLogIds}
@@ -602,8 +652,8 @@ export default function ImagePage() {
                     <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
                 </div>
             </Drawer>
-            <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
-            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
+            {promptDialogOpen ? <Suspense fallback={null}><PromptSelectDialog open onOpenChange={setPromptDialogOpen} onSelect={setPrompt} /></Suspense> : null}
+            {assetPickerOpen ? <Suspense fallback={null}><AssetPickerModal open defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload).catch((error: Error) => message.error(error.message))} onClose={() => setAssetPickerOpen(false)} /></Suspense> : null}
             <Modal title={t("workbench.deleteLogs")} open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
                 {t("workbench.deleteLogsConfirm", { count: selectedLogIds.length })}
             </Modal>
@@ -685,7 +735,7 @@ function ResultImageCard({
     );
 }
 
-function PendingImageCard() {
+function PendingImageCard({ reading = false }: { reading?: boolean }) {
     const { t } = useTranslation();
     return (
         <div className="relative aspect-square overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
@@ -698,7 +748,7 @@ function PendingImageCard() {
             />
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
                 <LoaderCircle className="size-6 animate-spin" />
-                <span>{t("workbench.generating")}</span>
+                <span>{t(reading ? "embedded.readingResult" : "workbench.generating")}</span>
             </div>
         </div>
     );
@@ -729,6 +779,7 @@ function updateResultAt(results: GenerationResult[], index: number, next: Partia
 
 function LogPanel({
     logs,
+    onRetryLoad,
     selectedLogIds,
     activeLogId,
     onSelectedLogIdsChange,
@@ -737,6 +788,7 @@ function LogPanel({
     onPreviewLog,
 }: {
     logs: GenerationLog[];
+    onRetryLoad?: () => void;
     selectedLogIds: string[];
     activeLogId?: string;
     onSelectedLogIdsChange: (ids: string[]) => void;
@@ -778,7 +830,12 @@ function LogPanel({
                         onClick={() => onPreviewLog(log)}
                     />
                 ))}
-                {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">{t("workbench.noLogs")}</div> : null}
+                {onRetryLoad ? (
+                    <div role="alert" className="space-y-2 text-sm">
+                        <p>{t("embedded.historyLoadFailed")}</p>
+                        <Button size="small" onClick={onRetryLoad}>{t("embedded.retry")}</Button>
+                    </div>
+                ) : !logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">{t("workbench.noLogs")}</div> : null}
             </div>
         </>
     );
@@ -786,8 +843,7 @@ function LogPanel({
 
 function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: GenerationLog; selected: boolean; active: boolean; onSelectedChange: (checked: boolean) => void; onClick: () => void }) {
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
-    const thumbnails = log.images.filter((image) => image.dataUrl).slice(0, 4);
+    const thumbnails = log.images.slice(0, 4);
 
     return (
         <button
@@ -803,7 +859,7 @@ function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: Ge
                         {thumbnails.length ? (
                             <div className="mt-2 flex gap-1 overflow-hidden">
                                 {thumbnails.map((image) => (
-                                    <img key={image.id} src={previewUrlFor(image.storageKey) || image.dataUrl} alt="" className="size-8 shrink-0 rounded-md object-cover" />
+                                    <LogThumbnail key={image.id} image={image} />
                                 ))}
                             </div>
                         ) : null}
@@ -835,33 +891,23 @@ function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: Ge
     );
 }
 
-async function readStoredLogs() {
-    if (typeof window === "undefined") return [];
-    try {
-        const values: GenerationLog[] = [];
-        await logStore.iterate<GenerationLog, void>((value) => {
-            values.push(value);
-        });
-        const logs = await Promise.all(values.map(normalizeLog));
-        return logs.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    } catch {
-        return [];
-    }
+function LogThumbnail({ image }: { image: GeneratedImage }) {
+    const { ref, previewUrl } = useVisibleImagePreview<HTMLSpanElement>(image.storageKey);
+    const url = previewUrl || image.dataUrl;
+    return <span ref={ref} className="size-8 shrink-0 overflow-hidden rounded-md bg-stone-200 dark:bg-stone-800">
+        {url ? <img src={url} alt="" loading="lazy" className="size-full object-cover" /> : null}
+    </span>;
 }
 
-async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog> {
-    const references = await Promise.all(
-        (log.references || []).map(async (item) => {
-            void ensureImagePreview(item.storageKey);
-            return { ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) };
-        }),
-    );
-    const images = await Promise.all(
-        (log.images || []).map(async (item) => {
-            void ensureImagePreview(item.storageKey);
-            return { ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl || (!item.storageKey && item.runId ? await recoverGeneratedImage(item.runId).catch(() => "") : "")) };
-        }),
-    );
+async function readStoredLogs() {
+    const values: GenerationLog[] = [];
+    await logStore.iterate<GenerationLog, void>((value) => {
+        values.push(normalizeLog(value));
+    });
+    return values.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+function normalizeLog(log: Partial<GenerationLog>): GenerationLog {
     const config = normalizeLogConfig(log);
     return {
         id: log.id || nanoid(),
@@ -871,7 +917,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         time: log.time || new Date().toLocaleString(i18n.resolvedLanguage, { hour12: false }),
         model: log.model || config.imageModel || "",
         config,
-        references,
+        references: log.references || [],
         durationMs: log.durationMs || 0,
         successCount: log.successCount ?? log.imageCount ?? 0,
         failCount: log.failCount || 0,
@@ -879,7 +925,7 @@ async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog>
         size: log.size || config.size || "",
         quality: log.quality || config.quality || "",
         status: log.status || "success",
-        images,
+        images: log.images || [],
         failures: log.failures,
     };
 }

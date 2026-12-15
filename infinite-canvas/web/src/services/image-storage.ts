@@ -16,11 +16,11 @@ export type UploadedImage = {
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
 const previewStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_previews" });
-const imageLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_generation_logs" });
-const videoLogStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
 const objectUrls = new Map<string, string>();
+const imageReads = new Map<string, Promise<Blob | null>>();
 const previewUrls = new Map<string, string>();
 const previewListeners = new Set<() => void>();
+const queuedPreviews = new Set<string>();
 let previewRevision = 0;
 let previewQueue: Promise<unknown> = Promise.resolve();
 const IMAGE_PREVIEW_VERSION = 1;
@@ -145,15 +145,21 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     if (!storageKey) return fallback;
     const cached = objectUrls.get(storageKey);
     if (cached) return cached;
-    const blob = await store.getItem<Blob>(storageKey);
+    const blob = await getImageBlob(storageKey);
     if (!blob) return fallback;
-    const url = URL.createObjectURL(blob);
+    const url = objectUrls.get(storageKey) ?? URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
 }
 
-export async function getImageBlob(storageKey: string) {
-    return store.getItem<Blob>(storageKey);
+export function getImageBlob(storageKey: string) {
+    const url = objectUrls.get(storageKey);
+    if (url) return fetch(url).then((response) => response.blob());
+    const pending = imageReads.get(storageKey);
+    if (pending) return pending;
+    const read = store.getItem<Blob>(storageKey).finally(() => imageReads.delete(storageKey));
+    imageReads.set(storageKey, read);
+    return read;
 }
 
 // 缩略图按图片的 storageKey 另存一份 WebP，只放在本地 IndexedDB 里，不写进节点数据，也不参与导出和 WebDAV 同步。
@@ -178,19 +184,25 @@ export async function ensureImagePreview(storageKey?: string) {
     const cached = previewUrls.get(storageKey);
     if (cached) return cached;
     const stored = await previewStore.getItem<StoredImagePreview>(storageKey).catch(() => null);
-    if (stored?.version === IMAGE_PREVIEW_VERSION) return stored.blob ? cacheImagePreview(storageKey, stored.blob) : undefined;
+    if (stored?.version === IMAGE_PREVIEW_VERSION) {
+        if (stored.blob) return cacheImagePreview(storageKey, stored.blob);
+        return objectUrls.get(storageKey);
+    }
     queueImagePreview(storageKey);
     return undefined;
 }
 
 // 缩略图生成排成一队，避免一次打开大量图片时同时解码。
 function queueImagePreview(storageKey: string) {
+    if (queuedPreviews.has(storageKey)) return;
+    queuedPreviews.add(storageKey);
     previewQueue = previewQueue
         .then(async () => {
             const original = await getImageBlob(storageKey);
             if (original) await storeImagePreview(storageKey, original);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => queuedPreviews.delete(storageKey));
 }
 
 async function storeImagePreview(storageKey: string, original: Blob) {
@@ -200,6 +212,8 @@ async function storeImagePreview(storageKey: string, original: Blob) {
 }
 
 function cacheImagePreview(storageKey: string, preview: Blob) {
+    const existing = previewUrls.get(storageKey);
+    if (existing) return existing;
     const url = URL.createObjectURL(preview);
     previewUrls.set(storageKey, url);
     previewRevision += 1;
@@ -239,34 +253,6 @@ export async function deleteStoredImages(keys: Iterable<string>) {
             await store.removeItem(key);
         }),
     );
-}
-
-export async function cleanupUnusedImages(usedData: unknown) {
-    const usedKeys = collectImageStorageKeys(usedData);
-    await Promise.all([
-        imageLogStore.iterate((value) => {
-            collectImageStorageKeys(value, usedKeys);
-        }),
-        videoLogStore.iterate((value) => {
-            collectImageStorageKeys(value, usedKeys);
-        }),
-    ]);
-    const unused: string[] = [];
-    await store.iterate((_value, key) => {
-        if (!usedKeys.has(key)) unused.push(key);
-    });
-    const orphanPreviews: string[] = [];
-    await previewStore.iterate((_value, key) => {
-        if (!usedKeys.has(key)) orphanPreviews.push(key);
-    });
-    await Promise.all([deleteStoredImages(unused), ...orphanPreviews.map(deleteImagePreview)]);
-}
-
-export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {
-    if (!value || typeof value !== "object") return keys;
-    if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.startsWith("image:")) keys.add(value.storageKey);
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys)) : collectImageStorageKeys(item, keys)));
-    return keys;
 }
 
 function blobToDataUrl(blob: Blob) {

@@ -1,15 +1,17 @@
-import { Copy, Download, PencilLine, Search, Trash2, Upload } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Tag, Typography } from "antd";
+import { Copy, Download, PencilLine, Search, Trash2, Upload, Video } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { App, Button, Card, Drawer, Empty, Form, Image, Input, Modal, Pagination, Select, Space, Spin, Tag, Typography } from "antd";
 import { saveAs } from "file-saver";
 import { useTranslation } from "react-i18next";
 
 import { useCopyText } from "@/hooks/use-copy-text";
 import { formatBytes, readFileAsDataUrl } from "@/lib/image-utils";
 import { getMediaBlob } from "@/services/file-storage";
-import { getImageBlob, getImagePreviewRevision, subscribeImagePreviews, uploadImage } from "@/services/image-storage";
+import { getImageBlob, uploadImage } from "@/services/image-storage";
 import { cn } from "@/lib/utils";
-import { assetCoverUrl, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
+import { hydrateAssetMedia, useAssetStore, type Asset, type AssetKind, type ImageAsset } from "@/stores/use-asset-store";
+import { useVisibleImagePreview } from "@/hooks/use-visible-image-preview";
+import { AssetCatalog } from "@/components/canvas/asset-catalog";
 import { exportAssets, readAssetPackage } from "./asset-transfer";
 
 type AssetFormValues = {
@@ -27,6 +29,10 @@ type ImageDraft = ImageAsset["data"] | null;
 const kindOptions = ["all", "text", "image", "video"] as const;
 
 export default function AssetsPage() {
+    return <AssetCatalog><AssetLibrary /></AssetCatalog>;
+}
+
+function AssetLibrary() {
     const { message } = App.useApp();
     const { t } = useTranslation();
     const copyText = useCopyText();
@@ -48,6 +54,9 @@ export default function AssetsPage() {
     const [deletingAsset, setDeletingAsset] = useState<Asset | null>(null);
     const [formKind, setFormKind] = useState<AssetKind>("text");
     const [imageDraft, setImageDraft] = useState<ImageDraft>(null);
+    const [saving, setSaving] = useState(false);
+    const [deleting, setDeleting] = useState(false);
+    const editRequest = useRef(0);
     const coverUrl = Form.useWatch("coverUrl", form) || "";
     const title = Form.useWatch("title", form) || "";
     const tags = Form.useWatch("tags", form) || [];
@@ -74,6 +83,7 @@ export default function AssetsPage() {
     }, [filteredAssets.length, pageSize]);
 
     const openCreate = () => {
+        editRequest.current += 1;
         setEditingAsset(null);
         setImageDraft(null);
         setFormKind("text");
@@ -81,24 +91,32 @@ export default function AssetsPage() {
         setIsAssetOpen(true);
     };
 
-    const openEdit = (asset: Asset) => {
-        setEditingAsset(asset);
-        setFormKind(asset.kind);
-        setImageDraft(asset.kind === "image" ? asset.data : null);
+    const openEdit = async (asset: Asset) => {
+        const request = ++editRequest.current;
+        const restoredAsset = await hydrateAssetMedia(asset).catch(() => null);
+        if (editRequest.current !== request) return;
+        if (!restoredAsset) {
+            message.error(t("embedded.mediaLoadFailed"));
+            return;
+        }
+        setEditingAsset(restoredAsset);
+        setFormKind(restoredAsset.kind);
+        setImageDraft(restoredAsset.kind === "image" ? restoredAsset.data : null);
         form.setFieldsValue({
-            kind: asset.kind,
-            title: asset.title,
-            coverUrl: asset.coverUrl,
-            tags: asset.tags || [],
-            source: asset.source,
-            note: asset.note,
-            content: asset.kind === "text" ? asset.data.content : "",
+            kind: restoredAsset.kind,
+            title: restoredAsset.title,
+            coverUrl: restoredAsset.coverUrl,
+            tags: restoredAsset.tags || [],
+            source: restoredAsset.source,
+            note: restoredAsset.note,
+            content: restoredAsset.kind === "text" ? restoredAsset.data.content : "",
         });
         setIsAssetOpen(true);
     };
 
     const saveAsset = async () => {
-        const values = await form.validateFields();
+        const values = await form.validateFields().catch(() => undefined);
+        if (!values) return;
         const base = {
             title: values.title.trim(),
             coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageDraft ? imageDraft.dataUrl : ""),
@@ -108,20 +126,24 @@ export default function AssetsPage() {
             metadata: editingAsset?.metadata || { source: "manual" },
         };
 
-        if (values.kind === "text") {
-            const asset = { ...base, kind: "text" as const, data: { content: (values.content || "").trim() } };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
-        } else {
-            if (!imageDraft) {
-                message.error(t("assets.selectImage"));
-                return;
-            }
-            const asset = { ...base, kind: "image" as const, data: imageDraft };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
+        const asset = values.kind === "text"
+            ? { ...base, kind: "text" as const, data: { content: (values.content || "").trim() } }
+            : imageDraft && { ...base, kind: "image" as const, data: imageDraft };
+        if (!asset) {
+            message.error(t("assets.selectImage"));
+            return;
         }
-
-        message.success(editingAsset ? t("assets.updated") : t("assets.saved"));
-        setIsAssetOpen(false);
+        setSaving(true);
+        try {
+            if (editingAsset) await updateAsset(editingAsset.id, asset);
+            else await addAsset(asset);
+            message.success(editingAsset ? t("assets.updated") : t("assets.saved"));
+            setIsAssetOpen(false);
+        } catch (error) {
+            message.error((error as Error).message);
+        } finally {
+            setSaving(false);
+        }
     };
 
     const readCoverFile = async (file?: File) => {
@@ -171,13 +193,7 @@ export default function AssetsPage() {
         if (!file) return;
         try {
             const importedAssets = await readAssetPackage(file);
-            importedAssets.forEach((asset) => {
-                const payload = { ...asset } as Record<string, unknown>;
-                delete payload.id;
-                delete payload.createdAt;
-                delete payload.updatedAt;
-                addAsset(payload as Parameters<typeof addAsset>[0]);
-            });
+            for (const asset of importedAssets) await addAsset(asset);
             message.success(t("assets.imported", { count: importedAssets.length }));
         } catch {
             message.error(t("assets.importFailed"));
@@ -186,11 +202,18 @@ export default function AssetsPage() {
         }
     };
 
-    const confirmDelete = () => {
+    const confirmDelete = async () => {
         if (!deletingAsset) return;
-        removeAsset(deletingAsset.id);
-        message.success(t("assets.deleted"));
-        setDeletingAsset(null);
+        setDeleting(true);
+        try {
+            await removeAsset(deletingAsset.id);
+            message.success(t("assets.deleted"));
+            setDeletingAsset(null);
+        } catch (error) {
+            message.error((error as Error).message);
+        } finally {
+            setDeleting(false);
+        }
     };
 
     return (
@@ -271,7 +294,7 @@ export default function AssetsPage() {
                 <div className="mx-auto flex max-w-7xl flex-col gap-5">
                     <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                         {visibleAssets.map((asset) => (
-                            <AssetCard key={asset.id} asset={asset} onOpen={() => setPreviewAsset(asset)} onEdit={() => openEdit(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} />
+                            <AssetCard key={asset.id} asset={asset} onOpen={() => { editRequest.current += 1; setPreviewAsset(asset); }} onEdit={() => void openEdit(asset)} onCopy={copyAssetText} onDownload={downloadImage} onDelete={() => setDeletingAsset(asset)} />
                         ))}
                     </div>
 
@@ -293,7 +316,7 @@ export default function AssetsPage() {
                 </div>
             </main>
 
-            <Modal title={editingAsset ? t("assets.edit") : t("assets.add")} open={isAssetOpen} width={980} onCancel={() => setIsAssetOpen(false)} onOk={() => void saveAsset()} okText={t("common.save")} cancelText={t("common.cancel")} destroyOnHidden>
+            <Modal title={editingAsset ? t("assets.edit") : t("assets.add")} open={isAssetOpen} width={980} onCancel={() => setIsAssetOpen(false)} onOk={() => void saveAsset()} confirmLoading={saving} okText={t("common.save")} cancelText={t("common.cancel")} destroyOnHidden>
                 <div className="grid gap-6 pt-1 lg:grid-cols-[minmax(0,1fr)_320px]">
                     <Form form={form} layout="vertical" requiredMark={false} initialValues={{ kind: "text", tags: [] }}>
                         <Form.Item name="kind" label={t("assets.type")}>
@@ -399,11 +422,13 @@ export default function AssetsPage() {
                 />
             </Modal>
 
-            <AssetDrawer asset={previewAsset} onClose={() => setPreviewAsset(null)} onCopy={copyAssetText} onDownload={downloadImage} />
+            <Drawer title={t("assets.details")} open={Boolean(previewAsset)} size="large" onClose={() => setPreviewAsset(null)}>
+                {previewAsset ? <AssetDetails key={previewAsset.id} asset={previewAsset} onCopy={copyAssetText} onDownload={downloadImage} /> : null}
+            </Drawer>
 
             <input ref={assetInputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importAssetZip(event.target.files?.[0])} />
 
-            <Modal title={t("assets.deleteTitle")} open={Boolean(deletingAsset)} onCancel={() => setDeletingAsset(null)} onOk={confirmDelete} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
+            <Modal title={t("assets.deleteTitle")} open={Boolean(deletingAsset)} onCancel={() => setDeletingAsset(null)} onOk={() => void confirmDelete()} confirmLoading={deleting} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
                 {t("assets.deleteConfirm", { name: deletingAsset?.title })}
             </Modal>
         </div>
@@ -412,8 +437,8 @@ export default function AssetsPage() {
 
 function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { asset: Asset; onOpen: () => void; onEdit: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void; onDelete: () => void }) {
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
-    const cover = assetCoverUrl(asset);
+    const { ref, previewUrl } = useVisibleImagePreview<HTMLButtonElement>(asset.kind === "image" && !asset.coverUrl ? asset.data.storageKey : undefined);
+    const cover = asset.coverUrl || previewUrl || (asset.kind === "image" ? asset.data.dataUrl : "");
     const summary = assetSummary(asset);
     return (
         <Card
@@ -421,11 +446,13 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
             className="overflow-hidden"
             styles={{ body: { padding: 0 } }}
             cover={
-                <button type="button" className="block w-full text-left" onClick={onOpen}>
+                <button ref={ref} type="button" className="block w-full text-left" onClick={onOpen}>
                     {cover ? (
-                        <img src={cover} alt={asset.title} className="aspect-[4/3] w-full object-cover" />
+                        <img src={cover} alt={asset.title} loading="lazy" className="aspect-[4/3] w-full object-cover" />
                     ) : (
-                        <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm leading-6 text-stone-600 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
+                        <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm leading-6 text-stone-600 dark:bg-stone-900 dark:text-stone-300">
+                            {asset.kind === "video" ? <Video className="size-7" /> : asset.kind === "text" ? asset.data.content : t("assets.noCover")}
+                        </div>
                     )}
                 </button>
             }
@@ -481,65 +508,84 @@ function AssetCard({ asset, onOpen, onEdit, onCopy, onDownload, onDelete }: { as
     );
 }
 
-function AssetDrawer({ asset, onClose, onCopy, onDownload }: { asset: Asset | null; onClose: () => void; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
+function AssetDetails({ asset, onCopy, onDownload }: { asset: Asset; onCopy: (asset: Asset) => void; onDownload: (asset: Asset) => void }) {
     const { t } = useTranslation();
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
-    const cover = asset ? asset.coverUrl || (asset.kind === "image" ? asset.data.dataUrl : "") : "";
+    const [resolvedAsset, setResolvedAsset] = useState<Asset | null>(null);
+    const [failed, setFailed] = useState(false);
+    const [attempt, setAttempt] = useState(0);
+
+    useEffect(() => {
+        let current = true;
+        void hydrateAssetMedia(asset).then(
+            (resolved) => { if (current) setResolvedAsset(resolved); },
+            () => { if (current) setFailed(true); },
+        );
+        return () => { current = false; };
+    }, [asset, attempt]);
+
+    if (failed) {
+        return (
+            <div role="alert" className="space-y-3">
+                <p>{t("embedded.mediaLoadFailed")}</p>
+                <Button onClick={() => { setFailed(false); setAttempt((value) => value + 1); }}>{t("embedded.retry")}</Button>
+            </div>
+        );
+    }
+    if (!resolvedAsset) return <div role="status"><Spin /></div>;
+    const mediaUrl = resolvedAsset.kind === "image" ? resolvedAsset.data.dataUrl : "";
+    const cover = resolvedAsset.coverUrl || mediaUrl;
+
     return (
-        <Drawer title={t("assets.details")} open={Boolean(asset)} size="large" onClose={onClose}>
-            {asset ? (
-                <div className="space-y-5">
-                    {cover ? (
-                        <Image src={assetCoverUrl(asset)} preview={{ src: cover }} alt={asset.title} className="rounded-lg" />
-                    ) : (
-                        <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
-                    )}
-                    <div>
-                        <Typography.Title level={4} className="!mb-2">
-                            {asset.title}
-                        </Typography.Title>
-                        <Space size={[4, 4]} wrap>
-                            <Tag>{t(`assets.kinds.${asset.kind}`)}</Tag>
-                            {(asset.tags || []).map((tag) => (
-                                <Tag key={tag}>{tag}</Tag>
-                            ))}
-                        </Space>
-                    </div>
-                    <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
-                        <Typography.Text type="secondary" className="block text-xs">
-                            {t("assets.fields.textContent")}
-                        </Typography.Text>
-                        {asset.kind === "text" ? (
-                            <Typography.Paragraph className="mt-2 whitespace-pre-wrap">{asset.data.content}</Typography.Paragraph>
-                        ) : asset.kind === "video" ? (
-                            <video src={asset.data.url} controls className="mt-2 aspect-video w-full rounded-lg bg-black" />
-                        ) : (
-                            <Typography.Text className="mt-2 block">
-                                {asset.data.width}x{asset.data.height} · {formatBytes(asset.data.bytes)} · {asset.data.mimeType}
-                            </Typography.Text>
-                        )}
-                    </div>
-                    {asset.note ? (
-                        <div>
-                            <Typography.Text type="secondary">{t("assets.fields.note")}</Typography.Text>
-                            <Typography.Paragraph className="mt-1">{asset.note}</Typography.Paragraph>
-                        </div>
-                    ) : null}
-                    <Space>
-                        {asset.kind === "text" ? (
-                            <Button type="primary" icon={<Copy className="size-4" />} onClick={() => onCopy(asset)}>
-                                {t("assets.copyText")}
-                            </Button>
-                        ) : null}
-                        {asset.kind === "image" || asset.kind === "video" ? (
-                            <Button type="primary" icon={<Download className="size-4" />} onClick={() => onDownload(asset)}>
-                                {asset.kind === "video" ? t("assets.downloadVideo") : t("assets.downloadImage")}
-                            </Button>
-                        ) : null}
-                    </Space>
+        <div className="space-y-5">
+            {cover ? (
+                <Image src={cover} preview={{ src: mediaUrl || cover }} alt={resolvedAsset.title} className="rounded-lg" />
+            ) : (
+                <div className="rounded-lg border border-stone-200 bg-stone-50 p-5 text-sm leading-6 text-stone-600 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-300">{asset.kind === "text" ? asset.data.content : t("assets.noCover")}</div>
+            )}
+            <div>
+                <Typography.Title level={4} className="!mb-2">
+                    {resolvedAsset.title}
+                </Typography.Title>
+                <Space size={[4, 4]} wrap>
+                    <Tag>{t(`assets.kinds.${resolvedAsset.kind}`)}</Tag>
+                    {(resolvedAsset.tags || []).map((tag) => (
+                        <Tag key={tag}>{tag}</Tag>
+                    ))}
+                </Space>
+            </div>
+            <div className="rounded-lg border border-stone-200 p-4 dark:border-stone-800">
+                <Typography.Text type="secondary" className="block text-xs">
+                    {t("assets.fields.textContent")}
+                </Typography.Text>
+                {resolvedAsset.kind === "text" ? (
+                    <Typography.Paragraph className="mt-2 whitespace-pre-wrap">{resolvedAsset.data.content}</Typography.Paragraph>
+                ) : resolvedAsset.kind === "video" ? (
+                    <video src={resolvedAsset.data.url} controls preload="metadata" className="mt-2 aspect-video w-full rounded-lg bg-black" />
+                ) : (
+                    <Typography.Text className="mt-2 block">
+                        {resolvedAsset.data.width}x{resolvedAsset.data.height} · {formatBytes(resolvedAsset.data.bytes)} · {resolvedAsset.data.mimeType}
+                    </Typography.Text>
+                )}
+            </div>
+            {resolvedAsset.note ? (
+                <div>
+                    <Typography.Text type="secondary">{t("assets.fields.note")}</Typography.Text>
+                    <Typography.Paragraph className="mt-1">{resolvedAsset.note}</Typography.Paragraph>
                 </div>
             ) : null}
-        </Drawer>
+            <Space>
+                {resolvedAsset.kind === "text" ? (
+                    <Button type="primary" icon={<Copy className="size-4" />} onClick={() => onCopy(resolvedAsset)}>
+                        {t("assets.copyText")}
+                    </Button>
+                ) : null}
+                {resolvedAsset.kind === "image" || resolvedAsset.kind === "video" ? (
+                    <Button type="primary" icon={<Download className="size-4" />} onClick={() => onDownload(resolvedAsset)}>
+                        {resolvedAsset.kind === "video" ? t("assets.downloadVideo") : t("assets.downloadImage")}
+                    </Button>
+                ) : null}
+            </Space>
+        </div>
     );
 }
 

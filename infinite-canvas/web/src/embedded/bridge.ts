@@ -164,7 +164,11 @@ export async function canvasData<T>(
     const error = new Error(
       result?.message || result?.error?.message || `Canvas request failed (${response.status})`,
     );
-    window.dispatchEvent(new CustomEvent("canvas:save-error", { detail: mediaErrorKey ? { key: mediaErrorKey, message: error.message } : error.message }));
+    if (!["bootstrap", "projects.list", "projects.get", "state.get", "state.list"].includes(operation)) {
+      window.dispatchEvent(new CustomEvent("canvas:save-error", {
+        detail: mediaErrorKey ? { key: mediaErrorKey, message: error.message } : error.message,
+      }));
+    }
     throw error;
   }
   if (mediaErrorKey) window.dispatchEvent(new CustomEvent("canvas:saved", { detail: { key: mediaErrorKey } }));

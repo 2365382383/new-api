@@ -9,9 +9,8 @@ import "./transport";
 import { AppProviders } from "../components/layout/app-providers";
 import { useAgentStore } from "../stores/use-agent-store";
 import { usePromptSourceStore } from "../stores/use-prompt-source-store";
-import { initializeConfig } from "./config";
 import { router } from "./layout";
-import { getCanvasTheme, reportCanvasFailure, reportCanvasReady, subscribeCanvasTheme } from "./bridge";
+import { getCanvasTheme, reportCanvasReady, subscribeCanvasTheme } from "./bridge";
 import { useThemeStore } from "../stores/use-theme-store";
 
 export function CanvasApplication() {
@@ -43,15 +42,8 @@ useAgentStore.setState({
   openPanel: () => undefined,
 });
 usePromptSourceStore.setState({ sources: [], schedule: { intervalMinutes: 0, lastFetchedAt: "" } });
-initializeConfig()
-  .then(() => {
-    root.render(
-      <React.StrictMode>
-        <CanvasApplication />
-      </React.StrictMode>,
-    );
-  })
-  .catch(() => {
-    reportCanvasFailure();
-    root.render(<p role="alert">画布连接失败，请使用控制台的重试按钮重新打开。</p>);
-  });
+root.render(
+  <React.StrictMode>
+    <CanvasApplication />
+  </React.StrictMode>,
+);

@@ -1,4 +1,4 @@
-import { useAssetStore } from "../stores/use-asset-store";
+import { loadAssetCatalog, useAssetStore } from "../stores/use-asset-store";
 import type { Prompt, PromptListResponse } from "../services/api/prompts";
 import { canvasRequest } from "./bridge";
 
@@ -99,6 +99,7 @@ export async function fetchPrompts({
   page?: number;
   pageSize?: number;
 } = {}): Promise<PromptListResponse> {
+  const [bundledPrompts] = await Promise.all([bundledCatalogPrompts(), loadAssetCatalog()]);
   const accountPrompts: Prompt[] = useAssetStore
     .getState()
     .assets.filter((asset) => asset.kind === "text")
@@ -117,7 +118,6 @@ export async function fetchPrompts({
       category: "我的提示词",
       githubUrl: "",
     }));
-  const bundledPrompts = await bundledCatalogPrompts();
   const items = [...bundledPrompts, ...accountPrompts]
     .filter(
       (item) =>

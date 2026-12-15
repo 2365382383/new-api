@@ -13,7 +13,7 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     const zipFiles: { name: string; data: BlobPart }[] = [];
     const exportedProjects = await Promise.all(
         projects.map(async (summary) => {
-            const project = summary.embeddedSummary ? await loadCanvasProject(summary.id) as CanvasProject : summary;
+            const project = summary.embeddedSummary ? await loadCanvasProject(summary.id) : summary;
             const files: CanvasExportAsset[] = [];
             await Promise.all(
                 collectStorageKeys(project).map(async (storageKey) => {

@@ -696,6 +696,8 @@
   视频创作台中进行中的记录不可选择删除，全选和删除都只处理已结束的记录，执行删除前再次
   检查状态。画布启动期间允许手动重试，慢加载不因固定时限中止。静态 `/canvas-app` 入口
   不得重新引入旧 FileServer 重定向循环或把 session Authorization 传给子应用。
+- 必须保留：画布页面及数据按需加载，首屏只读项目列表首批数据，历史结果媒体按需读取。
+  登录控制台内离开画布可复用同一实例 30 分钟，到期或退出当前会话时释放 iframe 和桥接。
 - 必须保留：当前嵌入式 Canvas 源码由 `infinite-canvas/**` 管理，包含 Agent 面板与本地
   Agent 连接、插件宿主与插件管理、媒体分组类型目录、图片/音频/视频文件上传、视频
   参考素材公开发布、图片/视频/音频生成设置和窄屏交互。文件和生成结果继续写入服务端
@@ -717,7 +719,7 @@
 
 - 必须保留：资产或项目的持久化读取失败不能被解释为空状态，不能将该空状态写回服务端。
 - 必须保留：Canvas 桥接请求超过并发工作数时排队，不能拒绝资产恢复请求。
-- 验证入口：infinite-canvas/browser-startup-check.mjs 的 asset-hydration-failure 场景和
+- 验证入口：`infinite-canvas/browser-startup-check.mjs` 的页面加载、实例复用和资产读取失败场景，以及
   web/src/features/canvas/__tests__/bridge.test.ts 的媒体读取队列回归。
 
 ### P-40 分组类型配置、路由和授权选择

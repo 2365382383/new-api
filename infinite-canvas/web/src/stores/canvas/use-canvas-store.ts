@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 
 import { nanoid } from "nanoid";
 import i18n from "@/i18n";
@@ -29,6 +28,7 @@ export type CanvasDeletedProject = {
 
 type CanvasStore = {
     hydrated: boolean;
+    nextProjectOffset: number;
     projects: CanvasProject[];
     deletedProjects: CanvasDeletedProject[];
     createProject: (title?: string) => string;
@@ -43,118 +43,108 @@ type CanvasStore = {
 const initialViewport: ViewportTransform = { x: 0, y: 0, k: 1 };
 const CANVAS_STORE_KEY = "infinite-canvas:canvas_store";
 type PersistedCanvasState = Pick<CanvasStore, "projects" | "deletedProjects">;
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
-let queuedPersistState: PersistedCanvasState | null = null;
-let finishCanvasStoreHydration: (() => void) | undefined;
-let failCanvasStoreHydration: ((error: unknown) => void) | undefined;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let projectSave: Promise<unknown> = Promise.resolve();
+let projectLoad: Promise<void> | undefined;
 
-export const canvasStoreHydration = new Promise<void>((resolve, reject) => {
-    finishCanvasStoreHydration = resolve;
-    failCanvasStoreHydration = reject;
-});
-void canvasStoreHydration.catch(() => undefined);
+export function flushCanvasProjectChanges() {
+    if (saveTimer === undefined) return projectSave;
+    clearTimeout(saveTimer);
+    saveTimer = undefined;
+    const { projects, deletedProjects } = useCanvasStore.getState();
+    const value = JSON.stringify({ state: { projects, deletedProjects }, version: 0 });
+    projectSave = Promise.resolve(localForageStorage.setItem(CANVAS_STORE_KEY, value));
+    return projectSave;
+}
 
-const canvasStorage: PersistStorage<CanvasStore> = {
-    getItem: async (name) => {
-        const value = await localForageStorage.getItem(name);
-        if (!value) return null;
-        const parsed = JSON.parse(value) as StorageValue<CanvasStore>;
-        queuedPersistState = parsed.state as PersistedCanvasState;
-        return parsed;
-    },
-    setItem: (name, value) => {
-        const nextState = value.state as PersistedCanvasState;
-        if (queuedPersistState && queuedPersistState.projects === nextState.projects && queuedPersistState.deletedProjects === nextState.deletedProjects) return;
-        queuedPersistState = nextState;
+export function loadCanvasProjects() {
+    if (useCanvasStore.getState().hydrated) return Promise.resolve();
+    projectLoad ??= Promise.resolve(localForageStorage.getItem(CANVAS_STORE_KEY))
+        .then((value) => {
+            const saved = value ? (JSON.parse(value) as { state: PersistedCanvasState & { nextProjectOffset?: number } }).state : undefined;
+            useCanvasStore.setState((state) => {
+                const knownIds = new Set([...state.projects, ...state.deletedProjects].map((project) => project.id));
+                return {
+                    hydrated: true,
+                    projects: [...state.projects, ...(saved?.projects ?? []).filter((project) => !knownIds.has(project.id))],
+                    deletedProjects: [...state.deletedProjects, ...(saved?.deletedProjects ?? []).filter((project) => !knownIds.has(project.id))],
+                    nextProjectOffset: saved?.nextProjectOffset ?? -1,
+                };
+            });
+        })
+        .finally(() => { projectLoad = undefined; });
+    return projectLoad;
+}
+
+export const useCanvasStore = create<CanvasStore>((set, get) => {
+    const edit = (update: (state: CanvasStore) => Partial<CanvasStore>) => {
+        set(update);
         if (saveTimer) clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => {
-            saveTimer = null;
-            void localForageStorage.setItem(name, JSON.stringify(value));
-        }, 400);
-    },
-    removeItem: (name) => localForageStorage.removeItem(name),
-};
-
-export const useCanvasStore = create<CanvasStore>()(
-    persist(
-        (set, get) => ({
-            hydrated: false,
-            projects: [],
-            deletedProjects: [],
-            createProject: (title = i18n.t("canvas.project.untitled")) => {
-                const now = new Date().toISOString();
-                const id = nanoid();
-                const project: CanvasProject = {
-                    id,
-                    title,
-                    createdAt: now,
-                    updatedAt: now,
-                    nodes: [],
-                    connections: [],
-                    chatSessions: [],
-                    activeChatId: null,
-                    backgroundMode: "lines",
-                    showImageInfo: false,
-                    viewport: initialViewport,
-                };
-                set((state) => ({ projects: [project, ...state.projects] }));
-                return id;
-            },
-            importProject: (source) => {
-                const now = new Date().toISOString();
-                const project: CanvasProject = {
-                    id: nanoid(),
-                    title: source.title || i18n.t("canvas.project.imported"),
-                    createdAt: source.createdAt || now,
-                    updatedAt: now,
-                    nodes: source.nodes || [],
-                    connections: source.connections || [],
-                    chatSessions: source.chatSessions || [],
-                    activeChatId: source.activeChatId || null,
-                    backgroundMode: source.backgroundMode || "lines",
-                    showImageInfo: source.showImageInfo || false,
-                    viewport: source.viewport || initialViewport,
-                };
-                set((state) => ({ projects: [project, ...state.projects] }));
-                return project.id;
-            },
-            openProject: (id) => {
-                return get().projects.find((item) => item.id === id) || null;
-            },
-            renameProject: (id, title) =>
-                set((state) => ({
-                    projects: state.projects.map((project) => (project.id === id ? { ...project, title: title.trim() || project.title, updatedAt: new Date().toISOString() } : project)),
-                })),
-            deleteProjects: (ids) =>
-                set((state) => {
-                    const now = new Date().toISOString();
-                    const removing = new Set(ids);
-                    const projects = state.projects.filter((project) => !removing.has(project.id));
-                    const deletedProjects = [...state.deletedProjects.filter((item) => !removing.has(item.id)), ...ids.map((id) => ({ id, deletedAt: now }))];
-                    return { projects, deletedProjects };
-                }),
-            replaceProjects: (projects, deletedProjects = []) => set({ projects, deletedProjects }),
-            updateProject: (id, patch) =>
-                set((state) => ({
-                    projects: state.projects.map((project) => (project.id === id ? { ...project, ...patch, updatedAt: new Date().toISOString() } : project)),
-                })),
-        }),
-        {
-            name: CANVAS_STORE_KEY,
-            storage: canvasStorage,
-            partialize: (state) =>
-                ({
-                    projects: state.projects,
-                    deletedProjects: state.deletedProjects,
-                }) as StorageValue<CanvasStore>["state"],
-            onRehydrateStorage: () => (_state, error) => {
-                if (error) {
-                    failCanvasStoreHydration?.(error);
-                    return;
-                }
-                useCanvasStore.setState({ hydrated: true });
-                finishCanvasStoreHydration?.();
-            },
+        saveTimer = setTimeout(() => void flushCanvasProjectChanges().catch(() => undefined), 400);
+    };
+    return {
+        hydrated: false,
+        nextProjectOffset: -1,
+        projects: [],
+        deletedProjects: [],
+        createProject: (title = i18n.t("canvas.project.untitled")) => {
+            const now = new Date().toISOString();
+            const id = nanoid();
+            const project: CanvasProject = {
+                id,
+                title,
+                createdAt: now,
+                updatedAt: now,
+                nodes: [],
+                connections: [],
+                chatSessions: [],
+                activeChatId: null,
+                backgroundMode: "lines",
+                showImageInfo: false,
+                viewport: initialViewport,
+            };
+            edit((state) => ({ projects: [project, ...state.projects] }));
+            return id;
         },
-    ),
-);
+        importProject: (source) => {
+            const now = new Date().toISOString();
+            const project: CanvasProject = {
+                id: nanoid(),
+                title: source.title || i18n.t("canvas.project.imported"),
+                createdAt: source.createdAt || now,
+                updatedAt: now,
+                nodes: source.nodes || [],
+                connections: source.connections || [],
+                chatSessions: source.chatSessions || [],
+                activeChatId: source.activeChatId || null,
+                backgroundMode: source.backgroundMode || "lines",
+                showImageInfo: source.showImageInfo || false,
+                viewport: source.viewport || initialViewport,
+            };
+            edit((state) => ({ projects: [project, ...state.projects] }));
+            return project.id;
+        },
+        openProject: (id) => {
+            return get().projects.find((item) => item.id === id) || null;
+        },
+        renameProject: (id, title) =>
+            edit((state) => ({
+                projects: state.projects.map((project) => (project.id === id ? { ...project, title: title.trim() || project.title, updatedAt: new Date().toISOString() } : project)),
+            })),
+        deleteProjects: (ids) =>
+            edit((state) => {
+                const now = new Date().toISOString();
+                const removing = new Set(ids);
+                const projects = state.projects.filter((project) => !removing.has(project.id));
+                const deletedProjects = [...state.deletedProjects.filter((item) => !removing.has(item.id)), ...ids.map((id) => ({ id, deletedAt: now }))];
+                // Deletion shifts the server offsets. Resume paging from
+                // the first page and merge projects by ID.
+                return { projects, deletedProjects, nextProjectOffset: state.nextProjectOffset >= 0 ? 0 : -1 };
+            }),
+        replaceProjects: (projects, deletedProjects = []) => edit(() => ({ projects, deletedProjects })),
+        updateProject: (id, patch) =>
+            edit((state) => ({
+                projects: state.projects.map((project) => (project.id === id ? { ...project, ...patch, updatedAt: new Date().toISOString() } : project)),
+            })),
+    };
+});

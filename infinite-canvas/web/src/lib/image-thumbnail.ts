@@ -32,7 +32,7 @@ export async function createImageThumbnail(blob: Blob, maxEdge = CANVAS_IMAGE_PR
     const { width, height } = getThumbnailDimensions(bitmap.width, bitmap.height, maxEdge);
     if (width === bitmap.width && height === bitmap.height) {
         bitmap.close();
-        return undefined;
+        return blob;
     }
 
     const canvas = document.createElement("canvas");
