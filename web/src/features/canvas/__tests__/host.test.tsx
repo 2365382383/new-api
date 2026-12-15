@@ -166,37 +166,7 @@ describe('Canvas host lifecycle', () => {
     window.localStorage.removeItem('canvas-host-theme-test')
   })
 
-  it('keeps loading until the connected child has rendered its application', () => {
-    render(<Canvas />)
-    const frame = screen.getByTitle('Infinite Canvas') as HTMLIFrameElement
-    const frameWindow = frame.contentWindow
-    if (!frameWindow) throw new Error('Iframe window is unavailable')
-    const postMessage = vi.spyOn(frameWindow, 'postMessage')
-    fireEvent.load(frame)
-    const initialization = postMessage.mock.calls.at(-1)?.[0] as {
-      nonce: string
-    }
-    const port = channels.at(-1)?.port1
-    expect(port).toBeDefined()
-    act(() => {
-      port?.dispatchMessage(
-        new MessageEvent('message', {
-          data: { type: 'ready', nonce: initialization.nonce },
-        })
-      )
-    })
-    expect(frame.getAttribute('aria-busy')).toBe('true')
-    expect(frame.classList.contains('invisible')).toBe(true)
-    act(() => {
-      port?.dispatchMessage(
-        new MessageEvent('message', { data: { type: 'loaded' } })
-      )
-    })
-    expect(frame.getAttribute('aria-busy')).toBe('false')
-    expect(frame.classList.contains('invisible')).toBe(false)
-    expect(screen.queryByText('Loading...')).toBeNull()
-  })
-  it('shows a retry when initialization stalls after the channel connects', () => {
+  it('opens the canvas when the connected child renders after 30 seconds', () => {
     vi.useFakeTimers()
     render(<Canvas />)
     const frame = screen.getByTitle('Infinite Canvas') as HTMLIFrameElement
@@ -215,16 +185,47 @@ describe('Canvas host lifecycle', () => {
           data: { type: 'ready', nonce: initialization.nonce },
         })
       )
-      vi.advanceTimersByTime(30_000)
+      vi.advanceTimersByTime(60_000)
     })
-    expect(screen.getByText('Unable to open canvas')).toBeTruthy()
-    expect(port?.close).toHaveBeenCalled()
+    expect(frame.getAttribute('aria-busy')).toBe('true')
+    expect(frame.classList.contains('invisible')).toBe(true)
     act(() => {
       port?.dispatchMessage(
         new MessageEvent('message', { data: { type: 'loaded' } })
       )
     })
-    expect(screen.getByText('Unable to open canvas')).toBeTruthy()
+    expect(frame.getAttribute('aria-busy')).toBe('false')
+    expect(frame.classList.contains('invisible')).toBe(false)
+    expect(screen.queryByText('Loading...')).toBeNull()
+  })
+
+  it('shows an error and a retry action when the child reports a startup failure', () => {
+    render(<Canvas />)
+    const frame = screen.getByTitle('Infinite Canvas') as HTMLIFrameElement
+    const frameWindow = frame.contentWindow
+    if (!frameWindow) throw new Error('Iframe window is unavailable')
+    const postMessage = vi.spyOn(frameWindow, 'postMessage')
+    fireEvent.load(frame)
+    const initialization = postMessage.mock.calls.at(-1)?.[0] as {
+      nonce: string
+    }
+    const port = channels.at(-1)?.port1
+    expect(port).toBeDefined()
+    act(() => {
+      port?.dispatchMessage(
+        new MessageEvent('message', {
+          data: { type: 'ready', nonce: initialization.nonce },
+        })
+      )
+      port?.dispatchMessage(
+        new MessageEvent('message', { data: { type: 'fatal' } })
+      )
+    })
+    expect(screen.getByText('Unable to open canvas')).toBeVisible()
+    expect(port?.close).toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(screen.queryByText('Unable to open canvas')).toBeNull()
+    expect(screen.getByText('Loading...')).toBeVisible()
   })
   it('restricts the iframe and closes the former account channel on account switch', () => {
     render(<Canvas />)
@@ -244,15 +245,21 @@ describe('Canvas host lifecycle', () => {
     expect(screen.getByTitle('Infinite Canvas')).not.toBe(frame)
     expect(document.body.textContent).not.toContain('session-secret')
   })
-  it('shows a retry action when the child fails to complete the handshake', () => {
+  it('restarts a stalled canvas when the user retries while it is loading', () => {
     vi.useFakeTimers()
     render(<Canvas />)
-    act(() => vi.advanceTimersByTime(30_000))
-    expect(screen.getByText('Unable to open canvas')).toBeTruthy()
+    const frame = screen.getByTitle('Infinite Canvas')
+    fireEvent.load(frame)
+    const port = channels.at(-1)?.port1
+    expect(port).toBeDefined()
+
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(screen.getByText('Loading...')).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    expect(screen.queryByText('Unable to open canvas')).toBeNull()
-    expect(screen.getByTitle('Infinite Canvas').getAttribute('aria-busy')).toBe(
-      'true'
-    )
+
+    expect(port?.close).toHaveBeenCalled()
+    const nextFrame = screen.getByTitle('Infinite Canvas')
+    expect(nextFrame).not.toBe(frame)
+    expect(nextFrame.getAttribute('aria-busy')).toBe('true')
   })
 })

@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { Button } from '@/components/ui/button'
 import { useTheme } from '@/context/theme-provider'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { getBuildRevision } from '@/lib/build-metadata'
@@ -39,12 +40,13 @@ export function Canvas() {
   const iframe = useRef<HTMLIFrameElement>(null)
   const themeRef = useRef<'light' | 'dark'>(resolvedTheme)
   const portRef = useRef<MessagePort | undefined>(undefined)
-  const [version, setVersion] = useState(0)
+  const [attempt, setAttempt] = useState(0)
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>(
     'loading'
   )
   const userID = useAuthStore((state) => state.auth.user?.id)
   const sid = useAuthStore((state) => state.auth.session?.sid)
+  const retry = () => setAttempt((value) => value + 1)
 
   useEffect(() => {
     themeRef.current = resolvedTheme
@@ -63,16 +65,12 @@ export function Canvas() {
     const fail = () => {
       if (!active) return
       active = false
-      window.clearTimeout(timeout)
       dispose?.()
       channel?.port1.close()
       portRef.current = undefined
       frame.src = 'about:blank'
       setStatus('failed')
     }
-    // A connected channel does not mean that the application has loaded.
-    // Keep this deadline until its first successful render.
-    const timeout = window.setTimeout(fail, 30_000)
     const initialize = () => {
       if (!active) return
       dispose?.()
@@ -102,10 +100,7 @@ export function Canvas() {
               current.session?.sid === sid
             )
           },
-          () => {
-            window.clearTimeout(timeout)
-            setStatus('ready')
-          }
+          () => setStatus('ready')
         )
         portRef.current = activeChannel.port1
         activeChannel.port1.postMessage({
@@ -129,13 +124,12 @@ export function Canvas() {
     return () => {
       active = false
       frame.removeEventListener('load', initialize)
-      window.clearTimeout(timeout)
       dispose?.()
       channel?.port1.close()
       portRef.current = undefined
       frame.src = 'about:blank'
     }
-  }, [isNarrow, userID, sid, version])
+  }, [isNarrow, userID, sid, attempt])
 
   return (
     <section className='relative flex h-full min-h-0 flex-1 flex-col overflow-hidden'>
@@ -149,17 +143,24 @@ export function Canvas() {
       ) : (
         <>
           {status === 'loading' && (
-            <LoadingState className='absolute inset-0' />
+            <div className='absolute inset-0 flex flex-col items-center justify-center gap-3'>
+              <LoadingState className='min-h-0' />
+              {userID && sid && (
+                <Button variant='outline' size='sm' onClick={retry}>
+                  {t('Retry')}
+                </Button>
+              )}
+            </div>
           )}
           {status === 'failed' && (
             <ErrorState
               title={t('Infinite Canvas')}
               description={t('Unable to open canvas')}
-              onRetry={() => setVersion((value) => value + 1)}
+              onRetry={retry}
             />
           )}
           <iframe
-            key={`${String(userID)}:${String(sid)}`}
+            key={`${String(userID)}:${String(sid)}:${attempt}`}
             ref={iframe}
             title={t('Infinite Canvas')}
             sandbox='allow-scripts allow-forms allow-downloads'

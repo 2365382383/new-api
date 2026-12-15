@@ -693,7 +693,7 @@
   既有 relay/plugin 结算链；项目 CAS、引用保护、私有文件原子写入、运行归档/取消、
   过期清理和 opaque-origin sandbox 行为保持。视频轮询只由完成、失败或用户取消结束，
   不设置固定次数/固定时长上限；刷新或重试继续查询已保存的 task ID，不重复提交任务。
-  静态 `/canvas-app` 入口不得重新引入旧
+  画布启动期间允许手动重试，慢加载不因固定时限中止。静态 `/canvas-app` 入口不得重新引入旧
   FileServer 重定向循环或把 session Authorization 传给子应用。
 - 必须保留：当前嵌入式 Canvas 源码由 `infinite-canvas/**` 管理，包含 Agent 面板与本地
   Agent 连接、插件宿主与插件管理、媒体分组类型目录、图片/音频/视频文件上传、视频
@@ -710,6 +710,13 @@
   `web/src/features/canvas/__tests__/host.test.tsx`；真实浏览器验收使用
   `infinite-canvas/browser-product-check.mjs`，由用户自行执行，本轮只登记入口
   且不替代后端测试。
+
+### P-39.1 Canvas 持久化读取失败保护
+
+- 必须保留：资产或项目的持久化读取失败不能被解释为空状态，不能将该空状态写回服务端。
+- 必须保留：Canvas 桥接请求超过并发工作数时排队，不能拒绝资产恢复请求。
+- 验证入口：infinite-canvas/browser-startup-check.mjs 的 asset-hydration-failure 场景和
+  web/src/features/canvas/__tests__/bridge.test.ts 的媒体读取队列回归。
 
 ### P-40 分组类型配置、路由和授权选择
 

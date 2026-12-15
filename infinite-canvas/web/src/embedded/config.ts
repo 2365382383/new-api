@@ -8,6 +8,8 @@ import {
 } from "../stores/use-config-store";
 import { canvasData } from "./bridge";
 import storage from "./storage";
+import { canvasStoreHydration } from "../stores/canvas/use-canvas-store";
+import { assetStoreHydration } from "../stores/use-asset-store";
 import type { ImageModelCapabilities } from "./playground/types";
 export type { ImageModelCapabilities } from "./playground/types";
 
@@ -147,10 +149,7 @@ export async function initializeConfig(): Promise<Bootstrap> {
   const saved = await storage.getItem<{ preferences: Partial<AiConfig> }>("canvas:preferences");
   // Initial business-data failures must reach the host's retry state; an
   // empty UI after a failed hydration must never look like an empty account.
-  await Promise.all([
-    storage.getItem<string>("infinite-canvas:canvas_store"),
-    storage.getItem<string>("infinite-canvas:asset_store"),
-  ]);
+  await Promise.all([canvasStoreHydration, assetStoreHydration]);
   if (saved) {
     const clean = { ...useConfigStore.getState().config };
     for (const key of preferenceKeys) {

@@ -30,18 +30,67 @@ const bundle = {
     expires_at: 2000000000,
   },
 };
+const restorationAssets = [
+  ...Array.from({ length: 12 }, (_, index) => ({
+    id: "restored-image-" + index,
+    kind: "image",
+    title: "Restored image " + index,
+    coverUrl: "",
+    tags: [],
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    data: {
+      dataUrl: "",
+      storageKey: "image:fixture-" + index,
+      width: 128,
+      height: 128,
+      bytes: 256,
+      mimeType: "image/png",
+    },
+  })),
+  ...Array.from({ length: 2 }, (_, index) => ({
+    id: "restored-video-" + index,
+    kind: "video",
+    title: "Restored video " + index,
+    coverUrl: "",
+    tags: [],
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    data: {
+      url: "",
+      storageKey: "video:fixture-" + index,
+      width: 128,
+      height: 128,
+      bytes: 256,
+      mimeType: "video/mp4",
+    },
+  })),
+];
+let failNextAssetContentRead = true;
+let currentScenario = "";
+const assetStoreWrites = [];
+const assetContentReads = new Set();
+const canvasApiRequests = [];
+const assetSettingsResponses = [];
 let legacyRedirects = false;
 let legacyEntryRequests = 0;
 const server = http.createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
   const pathname = url.pathname;
+  const decodedPath = decodeURIComponent(pathname);
+  let requestBody = "";
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    for await (const chunk of request) requestBody += chunk;
+  }
   if (pathname === "/canvas-app/index.html" && !url.search) legacyEntryRequests += 1;
   if (
     legacyRedirects &&
     !url.search &&
     ["/canvas-app", "/canvas-app/", "/canvas-app/index.html"].includes(pathname)
   ) {
-    const headers = { Location: pathname === "/canvas-app" ? "/canvas-app/" : "/canvas-app" };
+    const headers = {
+      Location: pathname === "/canvas-app" ? "/canvas-app/" : "/canvas-app",
+    };
     if (pathname !== "/canvas-app/") headers["Cache-Control"] = "max-age=604800";
     if (pathname === "/canvas-app/index.html") {
       headers.Location = "./";
@@ -49,10 +98,73 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(301, headers).end();
     return;
   }
-  if (pathname.startsWith("/api/")) {
+  if (pathname.startsWith("/api/") || pathname.startsWith("/api%2f")) {
+    if (currentScenario === "asset-hydration-failure" && decodedPath.startsWith("/api/canvas/")) {
+      canvasApiRequests.push(request.method + " " + decodedPath);
+    }
     let data = [];
+    if (decodedPath === "/api/canvas/state/app_state/infinite-canvas:asset_store") {
+      if (request.method === "GET" && currentScenario === "asset-hydration-failure") {
+        data = {
+          key: "infinite-canvas:asset_store",
+          revision: 1,
+          value: JSON.stringify(
+            JSON.stringify({
+              state: { assets: restorationAssets },
+              version: 0,
+            }),
+          ),
+        };
+        assetSettingsResponses.push({
+          responseType: typeof data.value,
+          valuePrefix: data.value.slice(0, 24),
+          firstParseType: typeof JSON.parse(data.value),
+          secondParseKeys: Object.keys(JSON.parse(JSON.parse(data.value))),
+        });
+      } else if (request.method === "GET") {
+        data = null;
+      }
+      if (request.method === "PUT") {
+        const saved = JSON.parse(requestBody);
+        const state = JSON.parse(saved.value);
+        assetStoreWrites.push(state.state.assets.length);
+        data = { key: "infinite-canvas:asset_store", revision: 2 };
+      }
+    }
+    if (
+      decodedPath.startsWith("/api/canvas/assets/") &&
+      decodedPath.endsWith("/content") &&
+      request.method === "GET"
+    ) {
+      const assetID = decodedPath.split("/")[4];
+      assetContentReads.add(assetID);
+      if (
+        currentScenario === "asset-hydration-failure" &&
+        failNextAssetContentRead &&
+        assetID === "image:fixture-0"
+      ) {
+        failNextAssetContentRead = false;
+        response.writeHead(503, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify({
+            success: false,
+            message: "Temporary asset read failure",
+          }),
+        );
+        return;
+      }
+      response.writeHead(200, {
+        "Content-Type": assetID.startsWith("video:") ? "video/mp4" : "image/png",
+      });
+      response.end(Buffer.from("fixture-media"));
+      return;
+    }
     if (pathname === "/api/status") {
-      data = { system_name: "Canvas Startup Test", logo: "/logo.png", version: "startup-fixture" };
+      data = {
+        system_name: "Canvas Startup Test",
+        logo: "/logo.png",
+        version: "startup-fixture",
+      };
     }
     if (pathname === "/api/setup") data = { status: true };
     if (pathname === "/api/user/auth/refresh") data = bundle;
@@ -60,7 +172,10 @@ const server = http.createServer(async (request, response) => {
     if (pathname === "/api/notice") data = "";
     if (pathname === "/api/canvas/bootstrap") data = { user_id: 1, models: [], groups: {} };
     if (pathname === "/api/canvas/projects") data = { items: [], next_offset: -1 };
-    if (pathname.startsWith("/api/canvas/state/")) {
+    if (
+      decodedPath.startsWith("/api/canvas/state/") &&
+      decodedPath !== "/api/canvas/state/app_state/infinite-canvas:asset_store"
+    ) {
       data = request.method === "GET" ? null : { revision: 1 };
     }
     response.writeHead(200, { "Content-Type": "application/json" });
@@ -114,7 +229,16 @@ try {
     "module-failure",
     "bootstrap-stall",
     "bootstrap-failure",
+    "asset-hydration-failure",
   ]) {
+    currentScenario = scenario;
+    if (scenario === "asset-hydration-failure") {
+      assetStoreWrites.length = 0;
+      assetContentReads.clear();
+      canvasApiRequests.length = 0;
+      assetSettingsResponses.length = 0;
+      failNextAssetContentRead = true;
+    }
     const page = await browser.newPage({
       viewport: { width: 1440, height: 1000 },
       locale: "zh-CN",
@@ -136,7 +260,10 @@ try {
           return route.fulfill({
             status: 503,
             contentType: "application/json",
-            body: JSON.stringify({ success: false, message: "Fixture initialization failure" }),
+            body: JSON.stringify({
+              success: false,
+              message: "Fixture initialization failure",
+            }),
           });
         });
       }
@@ -188,13 +315,47 @@ try {
       } else if (scenario === "success") {
         await library.waitFor();
         assert.equal(await frame.getAttribute("aria-busy"), "false");
+      } else if (scenario === "asset-hydration-failure") {
+        await page.getByText("无法打开画布", { exact: true }).waitFor();
+        assert.equal(await frame.isVisible(), false);
+        assert.deepEqual(
+          assetStoreWrites,
+          [],
+          "failed asset hydration must not overwrite the saved list",
+        );
+        await page.unrouteAll({ behavior: "ignoreErrors" });
+        await page.getByRole("button", { name: "重试", exact: true }).click();
+        try {
+          await library.waitFor();
+        } catch (error) {
+          console.error("Asset hydration retry evidence", {
+            assetReads: [...assetContentReads],
+            assetWrites: [...assetStoreWrites],
+            apiRequests: [...canvasApiRequests],
+            assetSettingsResponses: [...assetSettingsResponses],
+            errors,
+            frames: page.frames().map((frame) => frame.url()),
+            frameBusy: await frame.getAttribute("aria-busy"),
+            text: await page.locator("body").innerText(),
+          });
+          throw error;
+        }
+        assert.equal(await frame.getAttribute("aria-busy"), "false");
+        assert.equal(assetContentReads.size, restorationAssets.length);
+        assert.deepEqual(
+          assetStoreWrites,
+          [restorationAssets.length],
+          "successful hydration must preserve all restored assets",
+        );
       } else {
         if (scenario === "bootstrap-stall") {
           await reachedBootstrap;
+          await page.clock.fastForward(60_000);
           assert.equal(await frame.getAttribute("aria-busy"), "true");
-          await page.clock.fastForward(30_001);
+          assert.equal(await page.getByText("无法打开画布", { exact: true }).count(), 0);
+        } else {
+          await page.getByText("无法打开画布", { exact: true }).waitFor();
         }
-        await page.getByText("无法打开画布", { exact: true }).waitFor();
         assert.equal(await frame.isVisible(), false);
         await page.unrouteAll({ behavior: "ignoreErrors" });
         await page.getByRole("button", { name: "重试", exact: true }).click();
@@ -202,9 +363,7 @@ try {
         assert.equal(await frame.getAttribute("aria-busy"), "false");
       }
       assert.deepEqual(errors, [], `${scenario}: unexpected page errors`);
-      console.log(
-        `PASS ${scenario}${["success", "cached-redirect"].includes(scenario) ? "" : ": failure shown, retry rendered canvas"}`,
-      );
+      console.log(`PASS ${scenario}`);
     } finally {
       await page.close();
     }

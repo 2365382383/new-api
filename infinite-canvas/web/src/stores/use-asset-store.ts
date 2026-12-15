@@ -43,29 +43,48 @@ export function assetCoverUrl(asset: Asset) {
 }
 
 const ASSET_STORE_KEY = "infinite-canvas:asset_store";
+const ASSET_HYDRATION_BATCH_SIZE = 4;
+let finishAssetHydration: (() => void) | undefined;
+let failAssetHydration: ((error: unknown) => void) | undefined;
+
+export const assetStoreHydration = new Promise<void>((resolve, reject) => {
+    finishAssetHydration = resolve;
+    failAssetHydration = reject;
+});
+void assetStoreHydration.catch(() => undefined);
 
 const assetStorage: PersistStorage<AssetStore> = {
     getItem: async (name) => {
         const value = await localForageStorage.getItem(name);
         if (!value) return null;
         const parsed = JSON.parse(value) as StorageValue<AssetStore>;
-        parsed.state.assets = await Promise.all(
-            parsed.state.assets.map(async (asset) => {
-                if (asset.kind === "video" && asset.data.storageKey) return { ...asset, data: { ...asset.data, url: await resolveMediaUrl(asset.data.storageKey, asset.data.url) } };
-                if (asset.kind !== "image") return asset;
-                if (asset.data.storageKey) {
-                    void ensureImagePreview(asset.data.storageKey);
-                    return {
-                        ...asset,
-                        coverUrl: asset.coverUrl.startsWith("blob:") ? await resolveImageUrl(asset.data.storageKey, asset.coverUrl) : asset.coverUrl,
-                        data: { ...asset.data, dataUrl: await resolveImageUrl(asset.data.storageKey, asset.data.dataUrl) },
-                    };
-                }
-                if (!asset.data.dataUrl.startsWith("data:image/")) return asset;
-                const image = await uploadImage(asset.data.dataUrl);
-                return { ...asset, coverUrl: asset.coverUrl.startsWith("data:image/") ? image.url : asset.coverUrl, data: { ...asset.data, dataUrl: image.url, storageKey: image.storageKey, bytes: image.bytes, mimeType: image.mimeType } };
-            }),
-        );
+        const hydratedAssets: Asset[] = [];
+        const previewKeys: string[] = [];
+        for (let offset = 0; offset < parsed.state.assets.length; offset += ASSET_HYDRATION_BATCH_SIZE) {
+            const batch = parsed.state.assets.slice(offset, offset + ASSET_HYDRATION_BATCH_SIZE);
+            const hydratedBatch = await Promise.all(
+                batch.map(async (asset) => {
+                    if (asset.kind === "video" && asset.data.storageKey) {
+                        return { ...asset, data: { ...asset.data, url: await resolveMediaUrl(asset.data.storageKey, asset.data.url) } };
+                    }
+                    if (asset.kind !== "image") return asset;
+                    if (asset.data.storageKey) {
+                        previewKeys.push(asset.data.storageKey);
+                        return {
+                            ...asset,
+                            coverUrl: asset.coverUrl.startsWith("blob:") ? await resolveImageUrl(asset.data.storageKey, asset.coverUrl) : asset.coverUrl,
+                            data: { ...asset.data, dataUrl: await resolveImageUrl(asset.data.storageKey, asset.data.dataUrl) },
+                        };
+                    }
+                    if (!asset.data.dataUrl.startsWith("data:image/")) return asset;
+                    const image = await uploadImage(asset.data.dataUrl);
+                    return { ...asset, coverUrl: asset.coverUrl.startsWith("data:image/") ? image.url : asset.coverUrl, data: { ...asset.data, dataUrl: image.url, storageKey: image.storageKey, bytes: image.bytes, mimeType: image.mimeType } };
+                }),
+            );
+            hydratedAssets.push(...hydratedBatch);
+        }
+        parsed.state.assets = hydratedAssets;
+        for (const key of previewKeys) void ensureImagePreview(key);
         return parsed;
     },
     setItem: (name, value) => localForageStorage.setItem(name, JSON.stringify(value)),
@@ -106,8 +125,13 @@ export const useAssetStore = create<AssetStore>()(
             name: ASSET_STORE_KEY,
             storage: assetStorage,
             partialize: (state) => ({ assets: state.assets }) as StorageValue<AssetStore>["state"],
-            onRehydrateStorage: () => () => {
+            onRehydrateStorage: () => (_state, error) => {
+                if (error) {
+                    failAssetHydration?.(error);
+                    return;
+                }
                 useAssetStore.setState({ hydrated: true });
+                finishAssetHydration?.();
             },
         },
     ),

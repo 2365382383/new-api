@@ -30,11 +30,11 @@ vi.mock('@/lib/auth-session', () => ({
 
 afterEach(() => vi.unstubAllGlobals())
 
-type BridgeMessageHandler = (event: MessageEvent) => Promise<void>
+type BridgeMessageHandler = (event: MessageEvent) => void
 
 function createMessagePort(send: ReturnType<typeof vi.fn>) {
   const state: {
-    handler: ((event: MessageEvent) => Promise<void>) | null
+    handler: BridgeMessageHandler | null
   } = { handler: null }
   const port = {
     postMessage: send,
@@ -43,9 +43,7 @@ function createMessagePort(send: ReturnType<typeof vi.fn>) {
     addEventListener: vi.fn(
       (type: string, listener: EventListenerOrEventListenerObject) => {
         if (type === 'message' && typeof listener === 'function') {
-          state.handler = listener as unknown as (
-            event: MessageEvent
-          ) => Promise<void>
+          state.handler = listener as unknown as BridgeMessageHandler
         }
       }
     ),
@@ -121,8 +119,8 @@ describe('Canvas bridge operations', () => {
   })
   it('streams bytes with backpressure and never sends session auth to the child', async () => {
     const first = new TextEncoder().encode('中文🙂')
-    const channel: { receive?: (event: MessageEvent) => Promise<void> } = {}
-    const replies: unknown[] = []
+    const channel: { receive?: (event: MessageEvent) => void } = {}
+    const replies: Array<{ type: string; id: string; data?: ArrayBuffer }> = []
     const send = vi.fn((message: { type: string; id: string }) => {
       replies.push(message)
       if (message.type === 'chunk') {
@@ -152,6 +150,9 @@ describe('Canvas bridge operations', () => {
         payload: { body: { model: 'model', input: '中文' } },
       },
     } as MessageEvent)
+    await vi.waitFor(() =>
+      expect(replies.some((reply) => reply.type === 'end')).toBe(true)
+    )
     expect(fetcher).toHaveBeenCalledOnce()
     expect(fetcher.mock.calls[0][0]).toBe('/api/canvas/v1/responses')
     expect(fetcher.mock.calls[0][1].headers.get('Authorization')).toBe(
@@ -180,7 +181,7 @@ describe('Canvas bridge operations', () => {
   })
 
   it('loads the public prompt catalog without session credentials', async () => {
-    const channel: { receive?: (event: MessageEvent) => Promise<void> } = {}
+    const channel: { receive?: (event: MessageEvent) => void } = {}
     const send = vi.fn((message: { type: string; id: string }) => {
       if (message.type === 'chunk') {
         queueMicrotask(
@@ -209,12 +210,79 @@ describe('Canvas bridge operations', () => {
         payload: {},
       },
     } as MessageEvent)
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith({ type: 'end', id: 'prompts-1' })
+    )
     expect(fetcher).toHaveBeenCalledOnce()
     expect(fetcher.mock.calls[0][0]).toBe('/prompt-catalog/data/catalog.json')
     expect(fetcher.mock.calls[0][1].credentials).toBe('omit')
     expect(fetcher.mock.calls[0][1].headers.get('Authorization')).toBeNull()
     dispose()
   })
+
+  it('queues media reads above the transport concurrency limit', async () => {
+    const replies: Array<{ type: string; id: string }> = []
+    const fetchGates: Array<() => void> = []
+    let activeFetches = 0
+    let peakFetches = 0
+    const fetcher = vi.fn(async () => {
+      activeFetches += 1
+      peakFetches = Math.max(peakFetches, activeFetches)
+      await new Promise<void>((resolve) => {
+        fetchGates.push(() => {
+          activeFetches -= 1
+          resolve()
+        })
+      })
+      return new Response(null, { status: 204 })
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const send = vi.fn((message: { type: string; id: string }) => {
+      replies.push(message)
+    })
+    const { port, receive } = createMessagePort(send)
+    const dispose = createCanvasBridge(port, vi.fn())
+    const requestCount = 24
+
+    await Promise.all(
+      Array.from({ length: requestCount }, (_, index) =>
+        receive({
+          data: {
+            type: 'request',
+            protocol: 1,
+            id: `asset-${index}`,
+            operation: 'assets.content',
+            payload: { id: `image:asset-${index}` },
+          },
+        } as MessageEvent)
+      )
+    )
+
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(16))
+    expect(activeFetches).toBe(16)
+    while (fetcher.mock.calls.length < requestCount) {
+      const running = fetchGates.splice(0)
+      const nextCallCount = Math.min(
+        requestCount,
+        fetcher.mock.calls.length + running.length
+      )
+      running.forEach((release) => release())
+      await vi.waitFor(() =>
+        expect(fetcher).toHaveBeenCalledTimes(nextCallCount)
+      )
+    }
+    fetchGates.splice(0).forEach((release) => release())
+    await vi.waitFor(() =>
+      expect(replies.filter((reply) => reply.type === 'end')).toHaveLength(
+        requestCount
+      )
+    )
+
+    expect(peakFetches).toBe(16)
+    expect(replies.filter((reply) => reply.type === 'error')).toHaveLength(0)
+    dispose()
+  })
+
   it('ignores late stream messages after the child cancels a response body', async () => {
     vi.resetModules()
     vi.spyOn(document, 'referrer', 'get').mockReturnValue(

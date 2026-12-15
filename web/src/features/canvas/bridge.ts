@@ -222,56 +222,33 @@ export function createCanvasBridge(
   loaded: () => void = () => undefined
 ): () => void {
   const requests = new Map<string, AbortController>()
+  const requestQueue: Array<{
+    message: CanvasRequest
+    abort: AbortController
+  }> = []
   const acknowledgements = new Map<string, () => void>()
   const usedIDs = new Set<string>()
+  let activeRequests = 0
   let disposed = false
-  const receiveMessage = async (
-    event: MessageEvent<
-      | CanvasRequest
-      | { type: 'cancel' | 'ack'; id: string }
-      | { type: 'fatal' | 'loaded' }
-    >
-  ) => {
-    const message = event.data
-    if (!message || disposed || !isCurrent()) return
-    if (message.type === 'loaded') {
-      loaded()
-      return
-    }
-    if (message.type === 'fatal') {
-      closed()
-      return
-    }
-    if (message.type === 'ack') {
-      acknowledgements.get(message.id)?.()
-      return
-    }
-    if (message.type === 'cancel') {
-      requests.get(message.id)?.abort()
-      return
-    }
-    if (
-      message.type !== 'request' ||
-      message.protocol !== 1 ||
-      typeof message.id !== 'string' ||
-      !idPattern.test(message.id) ||
-      usedIDs.has(message.id) ||
-      !message.payload ||
-      typeof message.payload !== 'object'
-    ) {
-      return
-    }
-    usedIDs.add(message.id)
-    if (requests.size >= 16) {
-      port.postMessage({
-        type: 'error',
-        id: message.id,
-        message: 'Too many requests',
+  const startQueuedRequest = () => {
+    while (!disposed && activeRequests < 16 && requestQueue.length > 0) {
+      const next = requestQueue.shift()
+      if (!next) return
+      if (next.abort.signal.aborted) {
+        requests.delete(next.message.id)
+        continue
+      }
+      activeRequests += 1
+      void handleRequest(next.message, next.abort).finally(() => {
+        activeRequests -= 1
+        startQueuedRequest()
       })
-      return
     }
-    const abort = new AbortController()
-    requests.set(message.id, abort)
+  }
+  async function handleRequest(
+    message: CanvasRequest,
+    abort: AbortController
+  ): Promise<void> {
     try {
       const target = canvasEndpoint(message.operation, message.payload)
       const headers = new Headers(await getFreshAuthHeaders())
@@ -279,7 +256,7 @@ export function createCanvasBridge(
         headers.delete('Authorization')
         headers.delete('Cookie')
       }
-      if (disposed || !isCurrent()) return
+      if (disposed || !isCurrent() || abort.signal.aborted) return
       if (target.body instanceof FormData) headers.delete('Content-Type')
       if (target.body instanceof Blob) {
         headers.set('Content-Type', target.body.type)
@@ -359,6 +336,57 @@ export function createCanvasBridge(
       acknowledgements.delete(message.id)
     }
   }
+  const receiveMessage = (
+    event: MessageEvent<
+      | CanvasRequest
+      | { type: 'cancel' | 'ack'; id: string }
+      | { type: 'fatal' | 'loaded' }
+    >
+  ) => {
+    const message = event.data
+    if (!message || disposed || !isCurrent()) return
+    if (message.type === 'loaded') {
+      loaded()
+      return
+    }
+    if (message.type === 'fatal') {
+      closed()
+      return
+    }
+    if (message.type === 'ack') {
+      acknowledgements.get(message.id)?.()
+      return
+    }
+    if (message.type === 'cancel') {
+      requests.get(message.id)?.abort()
+      startQueuedRequest()
+      return
+    }
+    if (
+      message.type !== 'request' ||
+      message.protocol !== 1 ||
+      typeof message.id !== 'string' ||
+      !idPattern.test(message.id) ||
+      usedIDs.has(message.id) ||
+      !message.payload ||
+      typeof message.payload !== 'object'
+    ) {
+      return
+    }
+    usedIDs.add(message.id)
+    if (requests.size >= 128) {
+      port.postMessage({
+        type: 'error',
+        id: message.id,
+        message: 'Too many requests',
+      })
+      return
+    }
+    const abort = new AbortController()
+    requests.set(message.id, abort)
+    requestQueue.push({ message, abort })
+    startQueuedRequest()
+  }
   const receiveMessageError = () => closed()
   port.addEventListener('message', receiveMessage)
   port.addEventListener('messageerror', receiveMessageError)
@@ -369,6 +397,7 @@ export function createCanvasBridge(
     port.removeEventListener('messageerror', receiveMessageError)
     for (const controller of requests.values()) controller.abort()
     requests.clear()
+    requestQueue.length = 0
     usedIDs.clear()
     port.close()
   }

@@ -45,6 +45,14 @@ const CANVAS_STORE_KEY = "infinite-canvas:canvas_store";
 type PersistedCanvasState = Pick<CanvasStore, "projects" | "deletedProjects">;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let queuedPersistState: PersistedCanvasState | null = null;
+let finishCanvasStoreHydration: (() => void) | undefined;
+let failCanvasStoreHydration: ((error: unknown) => void) | undefined;
+
+export const canvasStoreHydration = new Promise<void>((resolve, reject) => {
+    finishCanvasStoreHydration = resolve;
+    failCanvasStoreHydration = reject;
+});
+void canvasStoreHydration.catch(() => undefined);
 
 const canvasStorage: PersistStorage<CanvasStore> = {
     getItem: async (name) => {
@@ -139,8 +147,13 @@ export const useCanvasStore = create<CanvasStore>()(
                     projects: state.projects,
                     deletedProjects: state.deletedProjects,
                 }) as StorageValue<CanvasStore>["state"],
-            onRehydrateStorage: () => () => {
+            onRehydrateStorage: () => (_state, error) => {
+                if (error) {
+                    failCanvasStoreHydration?.(error);
+                    return;
+                }
                 useCanvasStore.setState({ hydrated: true });
+                finishCanvasStoreHydration?.();
             },
         },
     ),
