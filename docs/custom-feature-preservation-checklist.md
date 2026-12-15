@@ -870,7 +870,7 @@
   通知复用站内邮件发送能力。商店易支付通知的查询参数不写入应用访问日志。
 - 必须保留：商店标题旁显示 QQ/微信、Telegram 和邮箱，各联系方式的边框内有独立复制按钮。
   Telegram 和邮箱可点击，界面文案随语言切换。我的订单列表将状态显示在商品名称右侧，空间不足时可换行。
-  顶部导航将商店排在控制台前。售后文案在桌面端显示于居中分类的左侧，在窄屏显示于分类下方。
+  顶部导航将商店排在控制台前。质保提示在桌面端与居中分类同行靠右显示，在窄屏位于分类下方并靠右对齐。
 - 当前位置：`model/shop*.go`、`controller/shop*.go`、`router/shop.go`、`web/src/features/shop/`。
 - 验证入口：`router/shop_test.go`、`model/shop_session_test.go`、`service/shop_delivery_email_test.go`、`middleware/logger_test.go`、
   `web/src/features/shop/__tests__/checkout.test.tsx`、`product-management.test.tsx`、`order-management.test.tsx`、

@@ -98,28 +98,37 @@ async function openShop() {
   await screen.findByRole('heading', { name: 'Coder Api Shop' })
 }
 
-test('the shop statement is beside the category controls on desktop and below them in reading order', async () => {
+test('the shop warranty notice sits to the right of the desktop categories and precedes the products', async () => {
   await openShop()
   const shop = within(screen.getByRole('main'))
   const categories = shop.getByRole('tablist', { name: 'Product type' })
-  const statement = shop.getByText(
-    'Here for the long run, with support after you buy'
+  const notice = shop.getByRole('note')
+  const title = within(notice).getByRole('heading', {
+    name: 'Here for the long run, backed by a warranty',
+    level: 2,
+  })
+  const details = within(notice).getByText(
+    'Shop with confidence knowing we will be here to help after your purchase.'
   )
   const product = shop.getByRole('heading', { name: 'GPT Plus' })
 
-  expect(statement).toBeVisible()
-  expect(statement).toHaveClass('lg:col-start-1', 'lg:row-start-1')
+  expect(notice).toHaveClass(
+    'justify-self-end',
+    'lg:col-start-3',
+    'lg:row-start-1'
+  )
   expect(categories.parentElement).toHaveClass(
     'lg:col-start-2',
     'lg:row-start-1'
   )
+  expect(title).toBeVisible()
+  expect(details).toBeVisible()
   expect(
-    categories.compareDocumentPosition(statement) &
+    categories.compareDocumentPosition(notice) &
       Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
   expect(
-    statement.compareDocumentPosition(product) &
-      Node.DOCUMENT_POSITION_FOLLOWING
+    notice.compareDocumentPosition(product) & Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
 })
 

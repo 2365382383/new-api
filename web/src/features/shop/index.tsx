@@ -27,6 +27,7 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { LoadingState } from '@/components/loading-state'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -154,7 +155,7 @@ export function Shop() {
                 onValueChange={setProductType}
                 className='min-w-0 gap-5'
               >
-                <div className='grid min-w-0 grid-cols-1 gap-2 lg:grid-cols-[minmax(0,1fr)_fit-content(50%)_minmax(0,1fr)] lg:items-center lg:gap-x-4'>
+                <div className='grid min-w-0 grid-cols-1 gap-1 lg:grid-cols-[minmax(0,1fr)_fit-content(50%)_minmax(0,1fr)] lg:items-center lg:gap-x-4'>
                   <div className='min-w-0 overflow-x-auto p-1 lg:col-start-2 lg:row-start-1'>
                     <TabsList
                       className='mx-auto flex min-h-12 w-max gap-1 rounded-xl p-1 sm:min-h-13'
@@ -182,9 +183,19 @@ export function Shop() {
                       })}
                     </TabsList>
                   </div>
-                  <p className='text-muted-foreground text-sm leading-relaxed font-medium wrap-anywhere lg:col-start-1 lg:row-start-1'>
-                    {t('Here for the long run, with support after you buy')}
-                  </p>
+                  <Alert
+                    role='note'
+                    className='border-primary/20 bg-primary/5 w-fit max-w-full min-w-0 gap-0.5 justify-self-end px-3 py-1.5 text-end lg:col-start-3 lg:row-start-1'
+                  >
+                    <h2 className='text-sm leading-snug font-semibold wrap-anywhere'>
+                      {t('Here for the long run, backed by a warranty')}
+                    </h2>
+                    <AlertDescription className='text-xs leading-snug wrap-anywhere'>
+                      {t(
+                        'Shop with confidence knowing we will be here to help after your purchase.'
+                      )}
+                    </AlertDescription>
+                  </Alert>
                 </div>
                 <TabsContent key={active} value={active}>
                   <div className='grid grid-cols-[min(100%,30rem)] gap-4 md:auto-rows-[minmax(12.75rem,1fr)] md:grid-cols-[repeat(auto-fill,minmax(min(100%,26.5rem),1fr))]'>
