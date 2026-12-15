@@ -22,6 +22,7 @@ import { boolConfig, modelOptionLabel, useConfigStore, useEffectiveConfig, type 
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
+import { getDeletableVideoLogIds } from "./log-selection";
 
 type GeneratedVideo = {
     id: string;
@@ -104,6 +105,7 @@ export default function VideoPage() {
 
     const model = effectiveConfig.videoModel || effectiveConfig.model;
     const canGenerate = Boolean(prompt.trim());
+    const deletableSelectedLogCount = getDeletableVideoLogIds(logs, selectedLogIds).length;
 
     useEffect(() => {
         if (!running || !startedAt) return;
@@ -283,13 +285,20 @@ export default function VideoPage() {
     };
 
     const deleteSelectedLogs = () => {
-        for (const id of selectedLogIds) activeLogPollsRef.current?.get(id)?.abort();
-        const mediaKeys = logs
-            .filter((log) => selectedLogIds.includes(log.id))
+        const deletableIds = getDeletableVideoLogIds(logs, selectedLogIds);
+        if (!deletableIds.length) {
+            setSelectedLogIds([]);
+            setDeleteConfirmOpen(false);
+            return;
+        }
+        const deletableIdSet = new Set(deletableIds);
+        for (const id of deletableIds) activeLogPollsRef.current?.get(id)?.abort();
+        const selectedLogs = logs.filter((log) => deletableIdSet.has(log.id));
+        const mediaKeys = selectedLogs
             .map((log) => log.video?.storageKey)
             .filter((key): key is string => Boolean(key));
-        void Promise.all([deleteStoredMedia(mediaKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))]).then(() => refreshLogs());
-        if (previewLog && selectedLogIds.includes(previewLog.id)) {
+        void Promise.all([deleteStoredMedia(mediaKeys), ...deletableIds.map((id) => logStore.removeItem(id))]).then(() => refreshLogs());
+        if (previewLog && deletableIdSet.has(previewLog.id)) {
             setPreviewLog(null);
             setResults([]);
         }
@@ -511,7 +520,7 @@ export default function VideoPage() {
             <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
             <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
             <Modal title={t("workbench.deleteLogs")} open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
-                {t("workbench.deleteLogsConfirm", { count: selectedLogIds.length })}
+                {t("workbench.deleteLogsConfirm", { count: deletableSelectedLogCount })}
             </Modal>
         </div>
     );
@@ -609,8 +618,10 @@ function LogPanel({
     onPreviewLog: (log: GenerationLog) => void;
 }) {
     const { t } = useTranslation();
-    const allSelected = Boolean(logs.length) && selectedLogIds.length === logs.length;
-    const toggleAll = () => onSelectedLogIdsChange(allSelected ? [] : logs.map((log) => log.id));
+    const deletableLogIds = getDeletableVideoLogIds(logs);
+    const deletableSelectedLogIds = getDeletableVideoLogIds(logs, selectedLogIds);
+    const allSelected = Boolean(deletableLogIds.length) && deletableLogIds.every((id) => selectedLogIds.includes(id));
+    const toggleAll = () => onSelectedLogIdsChange(allSelected ? [] : deletableLogIds);
 
     return (
         <>
@@ -622,16 +633,16 @@ function LogPanel({
                 <Button size="small" icon={<Plus className="size-3.5" />} onClick={onCreateSession}>
                     {t("workbench.new")}
                 </Button>
-                <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!logs.length} onClick={toggleAll}>
+                <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!deletableLogIds.length} onClick={toggleAll}>
                     {allSelected ? t("common.cancel") : t("workbench.selectAll")}
                 </Button>
-                <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>
+                <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!deletableSelectedLogIds.length} onClick={onDeleteSelected}>
                     {t("common.delete")}
                 </Button>
             </div>
             <div className="space-y-3">
                 {logs.map((log) => (
-                    <LogCard key={log.id} log={log} selected={selectedLogIds.includes(log.id)} active={activeLogId === log.id} onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))} onClick={() => onPreviewLog(log)} />
+                    <LogCard key={log.id} log={log} selected={deletableSelectedLogIds.includes(log.id)} active={activeLogId === log.id} onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))} onClick={() => onPreviewLog(log)} />
                 ))}
                 {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">{t("workbench.noLogs")}</div> : null}
             </div>
@@ -644,7 +655,7 @@ function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: Ge
     return (
         <button type="button" className={`block w-full rounded-lg border p-2 text-left transition ${active ? "border-stone-900 bg-blue-50 dark:border-stone-100 dark:bg-blue-950/20" : "border-stone-200 bg-background hover:bg-stone-50 dark:border-stone-800 dark:hover:bg-stone-900"}`} onClick={onClick}>
             <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
-                <Checkbox className="mt-0.5" checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelectedChange(event.target.checked)} />
+                <Checkbox className="mt-0.5" checked={selected} disabled={log.status === "pending"} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelectedChange(event.target.checked)} />
                 <div className="min-w-0">
                     <div className="truncate text-sm font-semibold leading-5">{log.title}</div>
                     <div className="mt-2 flex flex-wrap gap-1">
