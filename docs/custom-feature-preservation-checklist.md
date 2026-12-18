@@ -864,7 +864,8 @@
   输入框高度固定并实时显示格式状态，MySQL 使用可保存长文本的字段。
   Session 获取指引包含登录和复制完整 JSON 两步，支持复制地址、新标签页打开和演示重播。
   无邮箱的旧游客订单兼容原查单码。登录用户用账号会话查看自己的购买历史及详情，无需再次填写邮箱。
-  登录或注册的站内回跳保留所选商品，后台商品与订单接口需要管理员会话。
+  登录或注册的站内回跳保留所选商品。后台商品与订单接口支持管理员会话及带对应读写权限的管理员访问令牌。
+  令牌可读取订单状态及执行交付操作，买家 Session、查单邮箱和交付正文仅随授权管理员的登录会话返回。
 - 必须保留：商品类型由代码定义并用于前台分组，OpenAI 与 Gemini 各自校验购买参数。交付方式单独配置，目前均为人工交付。
   管理员可按商品类型筛选，通过列表开关上下架。结算使用订单中的价格和规格快照，商店订单独立于钱包充值。
   易支付通知验签并核对商户、单号、方式与金额后进行幂等结算。超过 30 分钟未确认付款的订单显示付款超时并保留记录。
@@ -882,8 +883,9 @@
 - 必须保留：商店标题旁显示 QQ/微信、Telegram 和邮箱，各联系方式的边框内有独立复制按钮。
   Telegram 和邮箱可点击，界面文案随语言切换。我的订单列表将状态显示在商品名称右侧，空间不足时可换行。
   顶部导航将商店排在控制台前。质保提示在桌面端与居中分类同行靠右显示，在窄屏位于分类下方并靠右对齐。
-- 当前位置：`model/shop*.go`、`controller/shop*.go`、`router/shop.go`、`web/src/features/shop/`。
-- 验证入口：`router/shop_test.go`、`model/shop_session_test.go`、`service/shop_delivery_email_test.go`、`middleware/logger_test.go`、
+- 当前位置：`model/shop*.go`、`controller/shop*.go`、`router/shop.go`、`middleware/access_token_routes.go`、
+  `service/access_token_scope.go`、`web/src/features/shop/`。
+- 验证入口：`router/shop_test.go`、`model/shop_session_test.go`、`service/shop_delivery_email_test.go`、`middleware/auth_test.go`、`middleware/logger_test.go`、
   `web/src/features/shop/__tests__/checkout.test.tsx`、`product-management.test.tsx`、`order-management.test.tsx`、
   `session-guide.test.tsx`、`session-validation.test.ts`、`shop-contact-info.test.tsx`、`order-history-layout.test.tsx` 与 `shop-layout.test.tsx`。
 

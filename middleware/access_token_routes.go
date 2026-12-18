@@ -23,8 +23,9 @@ const (
 )
 
 type accessTokenRouteRule struct {
-	kind  accessTokenRuleKind
-	scope string
+	kind       accessTokenRuleKind
+	scope      string
+	scopedOnly bool
 }
 
 var (
@@ -36,6 +37,11 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 	return accessTokenRouteRule{kind: accessTokenRuleScope, scope: scope}
 }
 
+// scopedAccessTokenRule requires a scoped PAT, even during the legacy token transition.
+func scopedAccessTokenRule(scope string) accessTokenRouteRule {
+	return accessTokenRouteRule{kind: accessTokenRuleScope, scope: scope, scopedOnly: true}
+}
+
 // accessTokenRouteRules declares the token rule of every dashboard route that
 // is not guarded by RequirePermission, keyed by method and gin full path.
 // Casbin-guarded routes declare themselves through
@@ -45,13 +51,13 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/shop/payment":                accessTokenSessionRule,
 	"GET /api/shop/orders":                  accessTokenSessionRule,
 	"GET /api/shop/orders/:order_no":        accessTokenSessionRule,
-	"GET /api/shop/admin/products":          accessTokenSessionRule,
-	"POST /api/shop/admin/products":         accessTokenSessionRule,
-	"PUT /api/shop/admin/products/:id":      accessTokenSessionRule,
-	"PATCH /api/shop/admin/products/:id":    accessTokenSessionRule,
-	"GET /api/shop/admin/orders":            accessTokenSessionRule,
-	"GET /api/shop/admin/orders/:order_no":  accessTokenSessionRule,
-	"POST /api/shop/admin/orders/:order_no": accessTokenSessionRule,
+	"GET /api/shop/admin/products":          scopedAccessTokenRule("shop_product:read"),
+	"POST /api/shop/admin/products":         scopedAccessTokenRule("shop_product:write"),
+	"PUT /api/shop/admin/products/:id":      scopedAccessTokenRule("shop_product:write"),
+	"PATCH /api/shop/admin/products/:id":    scopedAccessTokenRule("shop_product:write"),
+	"GET /api/shop/admin/orders":            scopedAccessTokenRule("shop_order:read"),
+	"GET /api/shop/admin/orders/:order_no":  scopedAccessTokenRule("shop_order:read"),
+	"POST /api/shop/admin/orders/:order_no": scopedAccessTokenRule("shop_order:write"),
 
 	// router/api-router.go: top level
 	"GET /api/models":                     accessTokenScopeRule("profile:read"),

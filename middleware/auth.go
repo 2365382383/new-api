@@ -294,7 +294,7 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 	switch {
 	case declared && rule.kind == accessTokenRuleSession:
 		code, reason, message = "AUTH_SESSION_REQUIRED", "session_required", common.NewMessage(accessTokenSessionRequiredMsg)
-	case lookup.legacy:
+	case lookup.legacy && !rule.scopedOnly:
 		return true
 	case !declared:
 		common.SysError(common.LogText("access token route is not declared: %s", key))

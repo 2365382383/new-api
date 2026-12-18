@@ -155,6 +155,25 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 - 用户被禁用期间，其令牌全部不可用，重新启用后恢复；注销或删除用户时，其令牌被删除。
 - 最后使用时间和 IP 每个令牌每分钟最多更新一次；更新失败不影响请求。
 
+### 商店管理
+
+管理员可在「安全与访问 → 访问令牌」中配置商店权限。
+
+| 权限 | 接口 | 用途 |
+| --- | --- | --- |
+| `shop_product:read` | `GET /api/shop/admin/products` | 查询商品、地区、价格和上架状态 |
+| `shop_product:write` | `POST /api/shop/admin/products`、`PUT /api/shop/admin/products/:id`、`PATCH /api/shop/admin/products/:id` | 创建、编辑和上下架商品 |
+| `shop_order:read` | `GET /api/shop/admin/orders`、`GET /api/shop/admin/orders/:order_no` | 查询订单、付款状态和交付进度 |
+| `shop_order:write` | `POST /api/shop/admin/orders/:order_no` | 执行 `review`、`start`、`deliver` 操作 |
+
+这些接口校验当前管理员角色及令牌所选权限。订单的买家 Session、查单邮箱和交付正文由管理员登录会话读取。
+例如，使用带 `shop_product:read` 权限的 `SHOP_PAT` 列出商品。
+
+```bash
+curl --fail-with-body -H "Authorization: Bearer $SHOP_PAT" \
+  'https://panel.example.com/api/shop/admin/products'
+```
+
 ## 临时鉴权流程与二次验证
 
 OAuth state、2FA pending、Passkey ceremony、Telegram bind 等临时状态存放在 `auth_flows`。客户端只持有随机 `flow_token`，数据库仅保存 HMAC 摘要；流程具有用途、provider、intent、用户和登录会话绑定，并且只能原子消费一次。OAuth 注册的 affiliate code 也随登录 AuthFlow 保存。

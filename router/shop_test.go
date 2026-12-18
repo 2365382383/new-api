@@ -65,7 +65,7 @@ type shopTestResponse[T any] struct {
 	Data    T      `json:"data"`
 }
 
-func shopTestRequest[T any](t *testing.T, engine *gin.Engine, method, path, bearer string, body any, wantSuccess bool) T {
+func serveShopTestRequest(t *testing.T, engine *gin.Engine, method, path, bearer string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	encoded, err := common.Marshal(body)
 	require.NoError(t, err)
@@ -76,11 +76,28 @@ func shopTestRequest[T any](t *testing.T, engine *gin.Engine, method, path, bear
 	}
 	rec := httptest.NewRecorder()
 	engine.ServeHTTP(rec, req)
+	return rec
+}
+
+func shopTestRequest[T any](t *testing.T, engine *gin.Engine, method, path, bearer string, body any, wantSuccess bool) T {
+	t.Helper()
+	rec := serveShopTestRequest(t, engine, method, path, bearer, body)
 	var response shopTestResponse[T]
 	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response), "%s %s", method, path)
 	require.Equal(t, wantSuccess, response.Success, "%s %s: %s", method, path, response.Message)
 	assert.NotContains(t, rec.Body.String(), "guest_code_hash")
 	return response.Data
+}
+
+func shopTestPAT(t *testing.T, userID int, scope string) string {
+	t.Helper()
+	suffix, err := common.GenerateRandomCharsKey(43)
+	require.NoError(t, err)
+	raw := model.AccessTokenPrefix + suffix
+	token := &model.UserAccessToken{Name: scope, TokenHash: model.AccessTokenFingerprint(raw)}
+	require.NoError(t, token.SetScopes([]string{scope}))
+	require.NoError(t, model.CreateUserAccessToken(userID, token, service.AccessTokenMaxPerUser))
+	return raw
 }
 
 func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseType) {
@@ -168,6 +185,17 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	require.NoError(t, err)
 	buyerSession, err := service.CreateLoginSession(buyer.Id, "password", "127.0.0.1", "test")
 	require.NoError(t, err)
+	shopScopes := []string{"shop_product:read", "shop_product:write", "shop_order:read", "shop_order:write"}
+	_, err = service.NormalizeAccessTokenScopes(admin.Id, admin.Role, shopScopes)
+	require.NoError(t, err)
+	for _, scope := range shopScopes {
+		_, err = service.NormalizeAccessTokenScopes(buyer.Id, buyer.Role, []string{scope})
+		require.ErrorIs(t, err, service.ErrAccessTokenScopeForbidden)
+	}
+	productReader := shopTestPAT(t, admin.Id, "shop_product:read")
+	productWriter := shopTestPAT(t, admin.Id, "shop_product:write")
+	orderReader := shopTestPAT(t, admin.Id, "shop_order:read")
+	orderWriter := shopTestPAT(t, admin.Id, "shop_order:write")
 
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -175,7 +203,18 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	request := func(method, path, token string, body any, success bool) {
 		shopTestRequest[any](t, engine, method, path, token, body, success)
 	}
+	requireForbidden := func(method, path, token string, body any, code string) {
+		t.Helper()
+		response := serveShopTestRequest(t, engine, method, path, token, body)
+		require.Equal(t, http.StatusForbidden, response.Code, "%s %s", method, path)
+		assert.Contains(t, response.Body.String(), `"code":"`+code+`"`)
+	}
 	request(http.MethodGet, "/api/shop/admin/products", buyerSession.AccessToken, nil, false)
+	// Even a stored grant cannot elevate a token owned by a regular user.
+	buyerWithShopScope := shopTestPAT(t, buyer.Id, "shop_product:read")
+	requireForbidden(http.MethodGet, "/api/shop/admin/products", buyerWithShopScope, nil, "AUTH_INSUFFICIENT_PRIVILEGE")
+	requireForbidden(http.MethodGet, "/api/shop/admin/orders", productReader, nil, "ACCESS_TOKEN_SCOPE_DENIED")
+	requireForbidden(http.MethodGet, "/api/shop/orders", orderReader, nil, "AUTH_SESSION_REQUIRED")
 	one := 1
 	item := model.ShopProductInput{
 		ProductType: model.ShopProductGemini, DeliveryMethod: model.ShopDeliveryManual, Name: "Gemini trial", Listed: true,
@@ -184,8 +223,9 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	invalidProduct := item
 	invalidProduct.DeliveryMethod = "automatic"
 	request(http.MethodPost, "/api/shop/admin/products", adminSession.AccessToken, invalidProduct, false)
+	requireForbidden(http.MethodPost, "/api/shop/admin/products", productReader, item, "ACCESS_TOKEN_SCOPE_DENIED")
 	product := shopTestRequest[model.ShopProduct](t, engine, http.MethodPost, "/api/shop/admin/products",
-		adminSession.AccessToken, item, true)
+		productWriter, item, true)
 	require.Len(t, product.Variants, 1)
 	variant := product.Variants[0]
 	type catalogResponse struct {
@@ -223,7 +263,7 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	adminCatalog := shopTestRequest[struct {
 		Items []model.ShopProduct
 		Total int
-	}](t, engine, http.MethodGet, "/api/shop/admin/products?product_type=openai&page_size=1", adminSession.AccessToken, nil, true)
+	}](t, engine, http.MethodGet, "/api/shop/admin/products?product_type=openai&page_size=1", productReader, nil, true)
 	require.Len(t, adminCatalog.Items, 1)
 	assert.Equal(t, 1, adminCatalog.Total)
 	assert.Equal(t, configured.Id, adminCatalog.Items[0].Id)
@@ -266,11 +306,11 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	request(http.MethodPatch, productPath, buyerSession.AccessToken, map[string]bool{"listed": false}, false)
 	request(http.MethodPatch, productPath, adminSession.AccessToken, map[string]bool{}, false)
 	for range 2 {
-		request(http.MethodPatch, productPath, adminSession.AccessToken, map[string]bool{"listed": false}, true)
+		request(http.MethodPatch, productPath, productWriter, map[string]bool{"listed": false}, true)
 	}
 	item.Name = "Renamed"
 	item.Variants[0].Id, item.Variants[0].PriceMinor = variant.Id, 2990
-	updated := shopTestRequest[model.ShopProduct](t, engine, http.MethodPut, productPath, adminSession.AccessToken, item, true)
+	updated := shopTestRequest[model.ShopProduct](t, engine, http.MethodPut, productPath, productWriter, item, true)
 	assert.False(t, updated.Listed)
 	catalog = shopTestRequest[catalogResponse](t, engine, http.MethodGet, "/api/shop/catalog", "", nil, true)
 	require.Len(t, catalog.Products.Items, 1)
@@ -303,7 +343,7 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	reqOrder := "/api/shop/admin/orders/" + order.OrderNo
 	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver"}, false)
 	const fulfillmentNote = "Activation invitation sent.\nOpen the invitation to accept it."
-	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver", "note": fulfillmentNote}, true)
+	request(http.MethodPost, reqOrder, orderWriter, map[string]string{"action": "deliver", "note": fulfillmentNote}, true)
 	request(http.MethodPost, reqOrder, adminSession.AccessToken, map[string]string{"action": "deliver", "note": "Duplicate action."}, false)
 	delivered := shopTestRequest[model.ShopOrder](t, engine, http.MethodPost, "/api/shop/lookup", "", access, true)
 	assert.Equal(t, model.ShopDelivered, delivered.FulfillmentStatus)
@@ -311,6 +351,21 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	assert.Equal(t, "Gemini trial", delivered.ProductName)
 	assert.EqualValues(t, 1990, delivered.PriceMinor)
 	assert.Empty(t, delivered.ContactEmail)
+	listedByPAT := shopTestRequest[struct {
+		Items []map[string]any `json:"items"`
+	}](t, engine, http.MethodGet, "/api/shop/admin/orders?status=delivered&order_no="+order.OrderNo, orderReader, nil, true)
+	require.Len(t, listedByPAT.Items, 1)
+	detailByPAT := shopTestRequest[map[string]any](t, engine, http.MethodGet, reqOrder, orderReader, nil, true)
+	for _, read := range []map[string]any{listedByPAT.Items[0], detailByPAT} {
+		assert.Equal(t, order.OrderNo, read["order_no"])
+		assert.Equal(t, model.ShopDelivered, read["fulfillment_status"])
+		assert.NotContains(t, read, "contact_email")
+		assert.NotContains(t, read, "delivery_note")
+		assert.NotContains(t, read, "buyer_data")
+	}
+	detailByAdmin := shopTestRequest[model.ShopOrder](t, engine, http.MethodGet, reqOrder, adminSession.AccessToken, nil, true)
+	assert.Equal(t, checkout.ContactEmail, detailByAdmin.ContactEmail)
+	assert.Equal(t, fulfillmentNote, detailByAdmin.DeliveryNote)
 
 	item.Variants[0].Stock, item.Variants[0].ExpectedStock, item.Variants[0].ChangeStock = &one, savedVariant.Stock, true
 	request(http.MethodPut, productPath, adminSession.AccessToken, item, true)
@@ -392,6 +447,9 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 		BuyerData map[string]string `json:"buyer_data"`
 	}](t, engine, http.MethodGet, "/api/shop/admin/orders/"+planOrderNo, adminSession.AccessToken, nil, true)
 	assert.Equal(t, planCheckout.BuyerInput["session"], adminOrder.BuyerData["session"])
+	planOrderByPAT := shopTestRequest[map[string]any](t, engine, http.MethodGet, "/api/shop/admin/orders/"+planOrderNo, orderReader, nil, true)
+	assert.Equal(t, planOrderNo, planOrderByPAT["order_no"])
+	assert.NotContains(t, planOrderByPAT, "buyer_data")
 	longCheckout := planCheckout
 	longCheckout.CheckoutKey = strings.Repeat("f", 48)
 	longSession := `{"sessionToken":"synthetic","user":{"email":"buyer@example.test"},"extra":"` + strings.Repeat("x", 70_000) + `"}`
@@ -411,7 +469,8 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	require.Equal(t, "fail", pay("138.00", "subscription-payment"))
 	require.Equal(t, "success", pay("158.00", "subscription-payment"))
 	planOrderPath := "/api/shop/admin/orders/" + planOrderNo
-	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "deliver"}, true)
+	requireForbidden(http.MethodPost, planOrderPath, orderReader, map[string]string{"action": "deliver"}, "ACCESS_TOKEN_SCOPE_DENIED")
+	request(http.MethodPost, planOrderPath, orderWriter, map[string]string{"action": "deliver"}, true)
 	request(http.MethodPost, planOrderPath, adminSession.AccessToken, map[string]string{"action": "deliver"}, false)
 	require.NoError(t, db.Model(&model.ShopOrder{}).Where("order_no = ?", planOrderNo).
 		Update("delivery_note", "Prior fulfillment note").Error)

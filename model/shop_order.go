@@ -367,7 +367,7 @@ func ConfirmShopPayment(ctx context.Context, number, merchant, method, tradeNo s
 	})
 }
 
-func ListShopOrders(ctx context.Context, userId *int, filter, number string, page *common.PageInfo, now int64) ([]ShopOrder, int64, error) {
+func ListShopOrders(ctx context.Context, userId *int, filter, number string, page *common.PageInfo, now int64, includePrivate bool) ([]ShopOrder, int64, error) {
 	db := DB.WithContext(ctx).Model(&ShopOrder{})
 	if userId != nil {
 		db = db.Where("user_id = ?", *userId)
@@ -394,7 +394,11 @@ func ListShopOrders(ctx context.Context, userId *int, filter, number string, pag
 		return nil, 0, err
 	}
 	orders := make([]ShopOrder, 0)
-	err := db.Omit("CheckoutHash", "GuestCodeHash", "PaymentMerchant", "BuyerData").
+	omitted := []string{"CheckoutHash", "GuestCodeHash", "PaymentMerchant", "BuyerData"}
+	if !includePrivate {
+		omitted = append(omitted, "ContactEmail", "DeliveryNote")
+	}
+	err := db.Omit(omitted...).
 		Order("id DESC").Limit(page.GetPageSize()).Offset(page.GetStartIdx()).Find(&orders).Error
 	return orders, total, err
 }
@@ -470,14 +474,17 @@ func HandleShopOrder(ctx context.Context, number, action, note string, operatorI
 	})
 }
 
-// GetShopAdminOrder reads the complete order, including the purchase details
-// kept out of list responses because a subscription can carry a large Session.
-func GetShopAdminOrder(ctx context.Context, number string) (*ShopOrder, error) {
+// GetShopAdminOrder loads the private fulfillment fields only for dashboard sessions.
+func GetShopAdminOrder(ctx context.Context, number string, includePrivate bool) (*ShopOrder, error) {
 	if !shopOrderNo.MatchString(number) {
 		return nil, gorm.ErrRecordNotFound
 	}
 	var order ShopOrder
-	err := DB.WithContext(ctx).Omit("CheckoutHash", "GuestCodeHash", "PaymentMerchant").
+	omitted := []string{"CheckoutHash", "GuestCodeHash", "PaymentMerchant"}
+	if !includePrivate {
+		omitted = append(omitted, "BuyerData", "ContactEmail", "DeliveryNote")
+	}
+	err := DB.WithContext(ctx).Omit(omitted...).
 		Where("order_no = ?", number).Take(&order).Error
 	return &order, err
 }

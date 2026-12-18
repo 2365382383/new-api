@@ -85,6 +85,14 @@ var accessTokenStaticResources = []AccessTokenResource{
 		accessTokenView("View all top-up records, subscription plans, and user subscriptions."),
 		accessTokenEdit("Complete top-up orders and manage subscription plans and user subscriptions."),
 	}},
+	{Resource: "shop_product", LabelKey: "Shop product management", group: AccessTokenGroupAdmin, minRole: common.RoleAdminUser, Actions: []authz.ActionDefinition{
+		accessTokenView("View shop products and prices."),
+		accessTokenEdit("Create shop products, edit their details and prices, and change listing status."),
+	}},
+	{Resource: "shop_order", LabelKey: "Shop orders", group: AccessTokenGroupAdmin, minRole: common.RoleAdminUser, Actions: []authz.ActionDefinition{
+		accessTokenView("View shop orders and their payment and fulfillment status."),
+		accessTokenEdit("Review and fulfill paid shop orders."),
+	}},
 	{Resource: "model", LabelKey: "Models", group: AccessTokenGroupAdmin, minRole: common.RoleAdminUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View models and vendors, and preview upstream sync."),
 		accessTokenEdit("Edit models and vendors, and sync them from upstream."),

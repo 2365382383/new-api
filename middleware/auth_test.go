@@ -585,6 +585,7 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 	router.GET("/api/pricing", TryUserAuth(), ok)
 	router.GET("/api/playground/image-tasks", UserAuth(), ok)
 	router.GET("/api/sensitive-words/rules", AdminAuth(), ok)
+	router.GET("/api/shop/admin/products", AdminAuth(), ok)
 
 	for _, test := range []struct {
 		name, path, token, code, reason string
@@ -602,6 +603,7 @@ func TestUserAuthAppliesAccessTokenRouteRules(t *testing.T) {
 		{name: "custom image tasks with their scope", path: "/api/playground/image-tasks", token: playground, status: http.StatusOK},
 		{name: "custom image tasks without their scope", path: "/api/playground/image-tasks", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "legacy token keeps custom image task access", path: "/api/playground/image-tasks", token: legacy, status: http.StatusOK},
+		{name: "legacy token cannot access newly scoped shop routes", path: "/api/shop/admin/products", token: legacy, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "custom sensitive rules with admin scope", path: "/api/sensitive-words/rules", token: sensitive, status: http.StatusOK},
 		{name: "custom sensitive rules without their scope", path: "/api/sensitive-words/rules", token: profile, status: http.StatusForbidden, code: "ACCESS_TOKEN_SCOPE_DENIED", reason: "scope_denied"},
 		{name: "custom scope cannot elevate a regular user", path: "/api/sensitive-words/rules", token: regularSensitive, status: http.StatusForbidden},

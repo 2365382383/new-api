@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"errors"
 	"mime"
 	"net/http"
@@ -228,7 +227,7 @@ func ListShopAccountOrders(c *gin.Context) {
 	page := shopPage(c)
 	userId := c.GetInt("id")
 	now := common.GetTimestamp()
-	orders, total, err := model.ListShopOrders(c.Request.Context(), &userId, "", "", page, now)
+	orders, total, err := model.ListShopOrders(c.Request.Context(), &userId, "", "", page, now, true)
 	if err != nil {
 		shopError(c, err)
 		return
@@ -245,51 +244,59 @@ func ListShopAccountOrders(c *gin.Context) {
 type shopAdminOrder struct {
 	shopBuyerOrder
 	UserId          int               `json:"user_id"`
-	ContactEmail    string            `json:"contact_email"`
+	ContactEmail    *string           `json:"contact_email,omitempty"`
 	ProviderTradeNo *string           `json:"provider_trade_no,omitempty"`
 	ReviewReason    string            `json:"review_reason,omitempty"`
 	HandledBy       int               `json:"handled_by,omitempty"`
 	BuyerData       map[string]string `json:"buyer_data,omitempty"`
 }
 
-func newShopAdminOrder(ctx context.Context, order *model.ShopOrder, includeBuyerData bool, now int64) shopAdminOrder {
+func newShopAdminOrder(order *model.ShopOrder, includePrivate bool, now int64) shopAdminOrder {
 	result := shopAdminOrder{
 		shopBuyerOrder: newShopBuyerOrder(order, now), UserId: order.UserId,
-		ContactEmail: order.ContactEmail, ProviderTradeNo: order.ProviderTradeNo,
-		ReviewReason: order.ReviewReason, HandledBy: order.HandledBy,
+		ProviderTradeNo: order.ProviderTradeNo,
+		ReviewReason:    order.ReviewReason, HandledBy: order.HandledBy,
 	}
+	if !includePrivate {
+		result.DeliveryNote = ""
+		return result
+	}
+	result.ContactEmail = &order.ContactEmail
 	result.DeliveryNote = order.DeliveryNote
-	if includeBuyerData && order.BuyerData != "" {
-		result.BuyerData = make(map[string]string)
+	return result
+}
+
+func GetShopAdminOrder(c *gin.Context) {
+	ctx := c.Request.Context()
+	_, includePrivate := middleware.GetSessionAuthIdentity(c)
+	order, err := model.GetShopAdminOrder(ctx, c.Param("order_no"), includePrivate)
+	if err != nil {
+		shopError(c, err)
+		return
+	}
+	result := newShopAdminOrder(order, includePrivate, common.GetTimestamp())
+	if includePrivate && order.BuyerData != "" {
 		if err := common.UnmarshalJsonStr(string(order.BuyerData), &result.BuyerData); err != nil {
 			logger.LogWarn(ctx, "Invalid stored shop buyer data")
 			result.BuyerData = nil
 		}
 	}
-	return result
-}
-
-func GetShopAdminOrder(c *gin.Context) {
-	order, err := model.GetShopAdminOrder(c.Request.Context(), c.Param("order_no"))
-	if err != nil {
-		shopError(c, err)
-		return
-	}
-	common.ApiSuccess(c, newShopAdminOrder(c.Request.Context(), order, true, common.GetTimestamp()))
+	common.ApiSuccess(c, result)
 }
 
 func ListShopAdminOrders(c *gin.Context) {
 	page := shopPage(c)
 	filter := c.DefaultQuery("status", model.ShopAwaitingWork)
 	now := common.GetTimestamp()
-	orders, total, err := model.ListShopOrders(c.Request.Context(), nil, filter, strings.TrimSpace(c.Query("order_no")), page, now)
+	_, includePrivate := middleware.GetSessionAuthIdentity(c)
+	orders, total, err := model.ListShopOrders(c.Request.Context(), nil, filter, strings.TrimSpace(c.Query("order_no")), page, now, includePrivate)
 	if err != nil {
 		shopError(c, err)
 		return
 	}
 	items := make([]shopAdminOrder, 0, len(orders))
 	for i := range orders {
-		items = append(items, newShopAdminOrder(c.Request.Context(), &orders[i], false, now))
+		items = append(items, newShopAdminOrder(&orders[i], includePrivate, now))
 	}
 	page.SetItems(items)
 	page.SetTotal(int(total))
