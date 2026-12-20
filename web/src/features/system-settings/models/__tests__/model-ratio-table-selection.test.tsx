@@ -62,6 +62,7 @@ async function renderEditor(fixture: EditorFixture = {}) {
     if (url === '/api/pricing') {
       const data = (fixture.taskModels ?? []).map((name) => ({
         model_name: name,
+        enable_groups: ['default'],
         billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
       }))
       return { data: { success: true, data, vendors: [] } }
