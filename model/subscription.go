@@ -1878,38 +1878,54 @@ func settleUserSubscriptionDeltaWithCapTx(tx *gorm.DB, userSubscriptionID int, d
 	if userSubscriptionID <= 0 {
 		return 0, 0, errors.New("invalid user subscription id")
 	}
-	if delta < 0 {
-		if err := postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionID, delta); err != nil {
-			return 0, 0, err
-		}
-		return delta, 0, nil
-	}
 	if delta == 0 {
 		return 0, 0, nil
 	}
-
 	var sub UserSubscription
 	if err := lockForUpdate(tx).Where("id = ?", userSubscriptionID).First(&sub).Error; err != nil {
 		return 0, 0, err
 	}
-	charged = delta
-	if sub.AmountTotal > 0 {
-		remaining := max(sub.AmountTotal-sub.AmountUsed, 0)
-		if charged > remaining {
-			charged = remaining
-			unbilled = delta - charged
+	used := max(sub.AmountUsed, 0)
+	if delta < 0 {
+		charged = max(delta, -used)
+	} else {
+		limit := int64(common.MaxWalletQuota)
+		if sub.AmountTotal > 0 {
+			limit = sub.AmountTotal
 		}
+		charged = min(delta, max(limit-used, 0))
+		unbilled = delta - charged
 	}
-	if charged <= 0 {
+	if charged == 0 {
 		return 0, unbilled, nil
 	}
-	nextUsed, err := common.AddWalletQuota(sub.AmountUsed, charged)
-	if err != nil {
-		return 0, 0, err
-	}
-	sub.AmountUsed = nextUsed
+	sub.AmountUsed = used + charged
 	if err := tx.Save(&sub).Error; err != nil {
 		return 0, 0, err
 	}
 	return charged, unbilled, nil
+}
+
+// SettleUserSubscriptionDelta applies a completed request's subscription delta
+// and reports the charged amount. Reservation still uses the strict path.
+func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (int64, error) {
+	if userSubscriptionId <= 0 {
+		return 0, errors.New("invalid userSubscriptionId")
+	}
+	if delta == 0 {
+		return 0, nil
+	}
+	var applied, unbilled int64
+	err := withBillingTransactionForSubscription(context.Background(), userSubscriptionId, func(tx *gorm.DB) error {
+		var err error
+		applied, unbilled, err = settleUserSubscriptionDeltaWithCapTx(tx, userSubscriptionId, delta)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if unbilled > 0 {
+		common.SysLog(common.LogText("subscription %d exhausted at settlement, %d quota of the final delta uncovered", userSubscriptionId, unbilled))
+	}
+	return applied, nil
 }

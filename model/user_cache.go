@@ -167,6 +167,7 @@ func syncCreditUserQuotaCache(userId int, quota int64, operation string) {
 	if err := AdjustRedisBillingUserQuota(userId, quota); err != nil {
 		common.SysLog(fmt.Sprintf("failed to adjust %s Redis billing quota: %s", operation, err.Error()))
 	}
+	rearmWalletQuotaReminderIfRecovered(userId)
 }
 
 // Helper functions to get individual fields if needed

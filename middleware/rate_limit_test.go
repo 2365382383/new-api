@@ -1,11 +1,13 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -227,35 +229,66 @@ func TestRedisFailurePolicies(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/email", "192.0.2.62:12345").Code)
 }
 
-func TestRedisRateLimitTreatsCanceledRequestAsClientClosed(t *testing.T) {
-	gin.SetMode(gin.TestMode)
+func TestRedisRateLimiterRequestContextErrors(t *testing.T) {
 	useRateLimitMiniRedis(t)
 
-	router := gin.New()
-	require.NoError(t, router.SetTrustedProxies(nil))
-	router.GET("/ip", rateLimitFactory(1, 30, "CANCELED-IP"), func(c *gin.Context) {
-		c.Status(http.StatusNoContent)
-	})
-	router.GET(
-		"/user",
-		func(c *gin.Context) { c.Set("id", 7) },
-		userRateLimitFactory(1, 30, "CANCELED-USER"),
-		func(c *gin.Context) { c.Status(http.StatusNoContent) },
-	)
+	canceledContext := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	expiredContext := func() context.Context {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+		cancel()
+		return ctx
+	}
 
-	for _, path := range []string{"/ip", "/user"} {
-		t.Run(path, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, path, nil)
-			request.RemoteAddr = "192.0.2.90:12345"
-			ctx, cancel := context.WithCancel(request.Context())
-			cancel()
-			request = request.WithContext(ctx)
+	tests := []struct {
+		name       string
+		path       string
+		requestCtx func() context.Context
+		wantStatus int
+		wantLogged bool
+	}{
+		{name: "IP limiter client canceled", path: "/ip", requestCtx: canceledContext, wantStatus: 499},
+		{name: "user limiter client canceled", path: "/user", requestCtx: canceledContext, wantStatus: 499},
+		{name: "IP limiter deadline exceeded", path: "/ip", requestCtx: expiredContext, wantStatus: http.StatusInternalServerError, wantLogged: true},
+		{name: "user limiter deadline exceeded", path: "/user", requestCtx: expiredContext, wantStatus: http.StatusInternalServerError, wantLogged: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			common.LogWriterMu.Lock()
+			previousErrorWriter := gin.DefaultErrorWriter
+			gin.DefaultErrorWriter = &logs
+			common.LogWriterMu.Unlock()
+			restoreErrorWriter := func() {
+				common.LogWriterMu.Lock()
+				gin.DefaultErrorWriter = previousErrorWriter
+				common.LogWriterMu.Unlock()
+			}
+			t.Cleanup(restoreErrorWriter)
+
+			downstreamCalled := false
+			downstream := func(c *gin.Context) {
+				downstreamCalled = true
+				c.Status(http.StatusNoContent)
+			}
+			router := gin.New()
+			require.NoError(t, router.SetTrustedProxies(nil))
+			router.GET("/ip", rateLimitFactory(1, 30, "CTX-IP"), downstream)
+			router.GET("/user", func(c *gin.Context) { c.Set("id", 9) }, userRateLimitFactory(1, 30, "CTX-USER"), downstream)
+
 			recorder := httptest.NewRecorder()
-
+			request := httptest.NewRequestWithContext(tt.requestCtx(), http.MethodGet, tt.path, nil)
+			request.RemoteAddr = "192.0.2.63:12345"
 			router.ServeHTTP(recorder, request)
+			restoreErrorWriter()
 
-			assert.Equal(t, clientClosedRequestStatus, recorder.Code)
+			assert.Equal(t, tt.wantStatus, recorder.Code)
 			assert.Empty(t, recorder.Body.String())
+			assert.False(t, downstreamCalled)
+			assert.Equal(t, tt.wantLogged, strings.Contains(logs.String(), "rate limit check failed"), logs.String())
 		})
 	}
 }

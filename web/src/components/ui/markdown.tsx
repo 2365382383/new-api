@@ -768,7 +768,7 @@ export function extractMarkdownHeadings(
     })
     headings.push({
       depth: token.depth,
-      text: (content.textContent ?? '').trim().replace(/\s+/g, ' '),
+      text: (content?.textContent ?? '').trim().replace(/\s+/g, ' '),
     })
   })
   return headings

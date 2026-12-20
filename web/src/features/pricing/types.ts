@@ -158,6 +158,9 @@ export type ModelCapability =
   | 'caching'
   | 'embeddings'
 
+/** Model names in each server-ordered sort; unlisted models follow by name. */
+export type ModelOrder = Record<'recommended' | 'requests' | 'tokens', string[]>
+
 export type PricingData = {
   success: boolean
   message?: string
@@ -169,6 +172,7 @@ export type PricingData = {
   auto_groups: string[]
   group_types?: PricingGroupType[]
   groups?: PricingGroup[]
+  model_order?: ModelOrder
 }
 
 export type TokenUnit = 'M' | 'K'

@@ -223,7 +223,7 @@ func TestGeminiResponsesStreamHandlerErrorFrame(t *testing.T) {
 		wantCompletion int
 	}{
 		{name: "error frame first", body: errorFrame, wantStatusCode: http.StatusServiceUnavailable},
-		{name: "error frame after created event", body: "data: {}\n" + errorFrame, wantStatusCode: http.StatusServiceUnavailable, started: true},
+		{name: "error frame after created event", body: "data: " + `{"usageMetadata":{"promptTokenCount":10,"totalTokenCount":10}}` + "\n" + errorFrame, wantStatusCode: http.StatusServiceUnavailable, started: true},
 		{name: "error frame after content", body: textFrame + errorFrame, wantCompletion: 5},
 	}
 	for _, tt := range tests {

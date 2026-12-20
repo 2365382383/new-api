@@ -332,7 +332,7 @@ func settleCachedTaskQuota(ctx context.Context, task *model.Task, actual int) er
 		}
 		task.PrivateData.BillingAllocations = model.NewTaskBillingAllocationsFromRelay(funding.Allocations())
 	} else if task.PrivateData.BillingSource == BillingSourceSubscription && task.PrivateData.SubscriptionId > 0 {
-		if err := model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta)); err != nil {
+		if _, err := model.SettleUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta)); err != nil {
 			return err
 		}
 	} else if delta > 0 {

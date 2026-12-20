@@ -15,8 +15,6 @@ import (
 
 const redisRateLimitNamespace = "rateLimit:v2"
 
-const clientClosedRequestStatus = 499
-
 // Redis rate limiting intentionally uses a fixed window. The single Lua script
 // makes increment, expiry, and the limit decision atomic, while retaining the
 // simple fixed-window behavior: traffic at a window boundary can burst up to
@@ -38,7 +36,19 @@ end
 return {1, count, ttl}
 `
 
+// statusClientClosedRequest is the nginx convention for a request the client
+// abandoned before the server responded. It is never seen by the client and
+// only keeps access logs from counting the abort as a server error.
+const statusClientClosedRequest = 499
+
 var inMemoryRateLimiter common.InMemoryRateLimiter
+
+// requestCanceledByClient reports whether a Redis rate limit failure was caused
+// by the client closing its request. A deadline or any other Redis failure is
+// still a server error, so the limiter keeps failing closed for those.
+func requestCanceledByClient(c *gin.Context, err error) bool {
+	return errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled)
+}
 
 var defNext = func(c *gin.Context) {
 	c.Next()
@@ -117,9 +127,8 @@ func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark st
 		duration,
 	)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			c.Status(clientClosedRequestStatus)
-			c.Abort()
+		if requestCanceledByClient(c, err) {
+			c.AbortWithStatus(statusClientClosedRequest)
 			return
 		}
 		logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (mark=%s): %v", mark, err))
@@ -257,9 +266,8 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 func userRedisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, key string) {
 	allowed, _, ttlSeconds, err := redisFixedWindowTake(c.Request.Context(), key, maxRequestNum, duration)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			c.Status(clientClosedRequestStatus)
-			c.Abort()
+		if requestCanceledByClient(c, err) {
+			c.AbortWithStatus(statusClientClosedRequest)
 			return
 		}
 		logger.LogError(c.Request.Context(), common.LogText("rate limit check failed (key=%s): %v", key, err))

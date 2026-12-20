@@ -84,5 +84,8 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int64) (*UserQ
 	} else {
 		_ = AdjustRedisBillingUserQuota(userID, adjustment.After-adjustment.Before)
 	}
+	if adjustment.After > adjustment.Before {
+		rearmWalletQuotaReminderIfRecovered(userID)
+	}
 	return &adjustment, nil
 }

@@ -109,8 +109,8 @@ func (s *BillingSession) settleCachedLocked(actualQuota int) error {
 				s.relayInfo.UserId, s.relayInfo.TokenId, delta, tokenErr.Error()))
 		}
 	}
-	if s.funding.Source() == BillingSourceSubscription {
-		s.relayInfo.SubscriptionPostDelta += int64(delta)
+	if sub, ok := s.funding.(*SubscriptionFunding); ok {
+		s.relayInfo.SubscriptionPostDelta += sub.settledDelta
 	} else if s.funding.Source() == BillingSourceMixed {
 		s.syncRelayInfo()
 	}

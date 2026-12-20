@@ -43,7 +43,7 @@ func postConsumeMidjourneyQuota(info *relaycommon.RelayInfo, quota int) (result 
 		result.TokenApplied = true
 	}
 	if quota != 0 {
-		checkAndSendQuotaNotify(info, quota, 0)
+		checkAndSendQuotaNotify(info)
 	}
 	return result, nil
 }

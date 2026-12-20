@@ -66,6 +66,7 @@ export function Pricing() {
     catalogReady,
     endpointMap,
     autoGroups,
+    modelOrder,
     isLoading,
     error,
     refetch,
@@ -104,7 +105,14 @@ export function Pricing() {
     clearSearch,
     clearAll,
     filtersAdjusted,
-  } = useFilters(models, groupTypes, groups, catalogReady, hasGroupCatalog)
+  } = useFilters(
+    models,
+    groupTypes,
+    groups,
+    catalogReady,
+    hasGroupCatalog,
+    modelOrder
+  )
 
   const handleModelClick = useCallback((modelName: string) => {
     setSelectedModelName(modelName)

@@ -99,10 +99,10 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 			} else if relayInfo.BillingSource == BillingSourceMixed {
 				walletConsumed := relayBillingAllocationQuota(relayInfo.BillingAllocations, BillingSourceWallet)
 				if walletConsumed > 0 {
-					checkAndSendQuotaNotify(relayInfo, 0, walletConsumed)
+					checkAndSendQuotaNotify(relayInfo)
 				}
 			} else {
-				checkAndSendQuotaNotify(relayInfo, actualQuota-preConsumed, preConsumed)
+				checkAndSendQuotaNotify(relayInfo)
 			}
 		}
 		return nil

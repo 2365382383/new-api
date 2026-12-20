@@ -97,7 +97,10 @@ func performPerfMetricsRequest(t *testing.T, modelName string, userId int, group
 		ctx.Request = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/perf-metrics?model=%s&hours=1&group=%s", modelName, group), nil)
 	}
 	if userId > 0 {
-		ctx.Set("id", userId)
+		user, err := model.GetUserCache(userId)
+		require.NoError(t, err)
+		ctx.Set("role", user.Role)
+		user.WriteContext(ctx)
 	}
 
 	GetPerfMetrics(ctx)
@@ -116,7 +119,10 @@ func performPerfMetricsSummaryRequest(t *testing.T, userId int) perfMetricsSumma
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/perf-metrics/summary?hours=1", nil)
 	if userId > 0 {
-		ctx.Set("id", userId)
+		user, err := model.GetUserCache(userId)
+		require.NoError(t, err)
+		ctx.Set("role", user.Role)
+		user.WriteContext(ctx)
 	}
 
 	GetPerfMetricsSummary(ctx)
@@ -166,7 +172,10 @@ func TestPerfMetricsAllowedGroupsAlwaysIncludeAuto(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			ctx, _ := gin.CreateTestContext(recorder)
 			if tt.userID > 0 {
-				ctx.Set("id", tt.userID)
+				user, err := model.GetUserCache(tt.userID)
+				require.NoError(t, err)
+				ctx.Set("role", user.Role)
+				user.WriteContext(ctx)
 			}
 			require.ElementsMatch(t, tt.want, perfMetricsAllowedGroups(ctx))
 		})

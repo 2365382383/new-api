@@ -430,6 +430,10 @@ func isRetryableDatabaseTransactionError(err error) bool {
 	if errors.As(err, &pgErr) {
 		return pgErr.Code == "40P01" || pgErr.Code == "40001"
 	}
+	var protected *databaseError
+	if errors.As(err, &protected) {
+		err = protected.cause
+	}
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "deadlock found") || strings.Contains(message, "could not serialize access") || strings.Contains(message, "database is locked")
 }

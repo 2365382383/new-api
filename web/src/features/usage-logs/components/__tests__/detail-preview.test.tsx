@@ -97,6 +97,8 @@ function DetailPreview(props: {
   if (!cell) throw new Error('The log must have a content column')
   return flexRender(cell.column.columnDef.cell, cell.getContext())
 }
+const pricingQueryKey = ['pricing', 'anonymous', ''] as const
+
 const plugin = {
   key: 'incho',
   name: 'Incho',
@@ -118,7 +120,7 @@ beforeEach(async () => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(['status'], {}, { updatedAt: Date.now() + 60_000 })
   client.setQueryData(
-    ['pricing'],
+    pricingQueryKey,
     { data: [], vendors: [] },
     { updatedAt: Date.now() + 60_000 }
   )
@@ -430,10 +432,11 @@ test.each([
 ])(
   'task expression $tier shows its recorded unit price',
   ({ expression, tier, expected }) => {
-    client.setQueryData(['pricing'], {
+    client.setQueryData(pricingQueryKey, {
       data: [
         {
           model_name: 'wan2.5-i2v-preview',
+          enable_groups: ['default'],
           billing_expr: 'tier("current", u("clips") * 99)',
           billing_usage_schema: {
             clips: { type: 'number', unit: 'count' },
@@ -459,10 +462,11 @@ test.each([
 )
 
 test('task log prices use localized unit labels from pricing metadata', async () => {
-  client.setQueryData(['pricing'], {
+  client.setQueryData(pricingQueryKey, {
     data: [
       {
         model_name: 'wan2.5-i2v-preview',
+        enable_groups: ['default'],
         billing_usage_schema: {
           images: {
             type: 'number',
@@ -488,10 +492,11 @@ test('task log prices use localized unit labels from pricing metadata', async ()
 })
 
 test('task log prices select the executing provider’s schema', () => {
-  client.setQueryData(['pricing'], {
+  client.setQueryData(pricingQueryKey, {
     data: [
       {
         model_name: 'wan2.5-i2v-preview',
+        enable_groups: ['default'],
         billing_usage_schema: { seconds: { type: 'number', unit: 'second' } },
         billing_plugin_variants: [
           {
@@ -527,10 +532,11 @@ test.each(['missing schema', 'unsupported expression', 'unknown tier'])(
   'task pricing with %s preserves the saved tier without guessing prices',
   (scenario) => {
     if (scenario !== 'missing schema') {
-      client.setQueryData(['pricing'], {
+      client.setQueryData(pricingQueryKey, {
         data: [
           {
             model_name: 'wan2.5-i2v-preview',
+            enable_groups: ['default'],
             billing_usage_schema: { clips: { type: 'number', unit: 'count' } },
           },
         ],

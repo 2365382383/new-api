@@ -149,7 +149,7 @@ func AdjustRedisBillingTokenQuota(tokenID int, tokenKey string, delta int64) err
 // those non-hot paths and avoids introducing the secret token key into the
 // billing operation table.
 func AdjustRedisBillingTokenQuotaByID(tokenID int, delta int64) error {
-	if tokenID <= 0 || delta == 0 {
+	if !common.RedisEnabled || common.RDB == nil || tokenID <= 0 || delta == 0 {
 		return nil
 	}
 	var token Token

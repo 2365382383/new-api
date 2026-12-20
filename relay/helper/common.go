@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -227,24 +229,22 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	return nil
 }
 
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
-	if requestContextDone(c) {
-		return
-	}
-
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s\n", data)})
-	_ = FlushWriter(c)
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
+	return writeStreamEvent(c, resp.Type, data)
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	return writeStreamEvent(c, resp.Type, data)
+}
+
+func writeStreamEvent(c *gin.Context, eventType, data string) error {
 	if requestContextDone(c) {
 		// Keep protocol parsing and usage accumulation alive after downstream
 		// cancellation; the scanner owns the bounded drain lifetime.
 		return nil
 	}
 
-	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", eventType)}
 	if err := event.Render(c.Writer); err != nil {
 		if requestContextDone(c) {
 			return nil
@@ -310,8 +310,24 @@ func ObjectData(c *gin.Context, object any) error {
 	return StringData(c, string(jsonData))
 }
 
-// WriteStreamError reports a terminal error after an SSE response has started.
-func WriteStreamError(c *gin.Context, format types.RelayFormat, apiErr *types.NewAPIError) {
+func Done(c *gin.Context) {
+	_ = StringData(c, "[DONE]")
+}
+
+// StreamErrorData ends a stream whose response has already started with an
+// error event in the client's protocol, and records the failure on the
+// response stream status.
+func StreamErrorData(c *gin.Context, format types.RelayFormat, apiErr *types.NewAPIError) {
+	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
+	// An adaptor can send a terminal error and still return it for a refund.
+	if common.GetContextKeyBool(c, constant.ContextKeyResponseErrorSent) {
+		return
+	}
+	if status == nil {
+		status = relaycommon.NewStreamStatus()
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
+	}
+	status.MarkFailed(string(apiErr.GetErrorCode()), string(apiErr.GetErrorType()), apiErr.StatusCode)
 	upstreamURLs := common.UpstreamAddresses(c)
 	if format == types.RelayFormatClaude {
 		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiErr.ToClaudeError(upstreamURLs...)})
@@ -330,10 +346,6 @@ func WriteStreamError(c *gin.Context, format types.RelayFormat, apiErr *types.Ne
 		_ = ObjectData(c, gin.H{"error": apiError})
 		Done(c)
 	}
-}
-
-func Done(c *gin.Context) {
-	_ = StringData(c, "[DONE]")
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

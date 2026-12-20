@@ -24,8 +24,8 @@ func GetGroups(c *gin.Context) {
 
 func GetUserGroups(c *gin.Context) {
 	userGroup := ""
-	userId := c.GetInt("id")
-	if userId > 0 {
+	// Anonymous requests use the public group catalog.
+	if userId := c.GetInt("id"); userId > 0 {
 		userGroup, _ = model.GetUserGroup(userId, false)
 	}
 	options := service.GetUserGroupOptions(userGroup)

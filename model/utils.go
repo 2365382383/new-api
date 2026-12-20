@@ -51,6 +51,16 @@ func addNewRecord(recordType int, id int, value int64) {
 	batchUpdateStores[recordType][id] = sum
 }
 
+func pendingBatchUpdateDelta(type_ int, id int) int64 {
+	if !common.BatchUpdateEnabled {
+		return 0
+	}
+	batchUpdateLocks[type_].Lock()
+	delta := batchUpdateStores[type_][id]
+	batchUpdateLocks[type_].Unlock()
+	return delta
+}
+
 func batchUpdate() {
 	hasData := false
 	for i := range BatchUpdateTypeCount {

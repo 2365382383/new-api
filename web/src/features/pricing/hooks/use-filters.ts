@@ -40,6 +40,7 @@ import {
   normalizePricingSelection,
 } from '../lib/group-categories'
 import type {
+  ModelOrder,
   PricingGroup,
   PricingGroupType,
   PricingModel,
@@ -51,7 +52,8 @@ export function useFilters(
   groupTypes: PricingGroupType[],
   groups: PricingGroup[],
   catalogReady: boolean,
-  hasCatalog: boolean
+  hasCatalog: boolean,
+  modelOrder?: ModelOrder
 ) {
   const search = useSearch({ from: '/pricing/' })
   const navigate = useNavigate({ from: '/pricing/' })
@@ -68,7 +70,7 @@ export function useFilters(
   if (selection.category) categoryFilter = categoryValue(selection.category)
   const searchInput = search.search || ''
   const debouncedSearchInput = useDebounce(searchInput, 200)
-  const sortBy = search.sort || SORT_OPTIONS.NAME
+  const sortBy = search.sort || SORT_OPTIONS.RECOMMENDED
   const vendorFilter = search.vendor || FILTER_ALL
   const groupFilter = selection.group || FILTER_ALL
   const quotaTypeFilter = search.quotaType || QUOTA_TYPES.ALL
@@ -112,7 +114,9 @@ export function useFilters(
   )
   const setSortBy = useCallback(
     (value: string) =>
-      updateFilters({ sort: value === SORT_OPTIONS.NAME ? undefined : value }),
+      updateFilters({
+        sort: value === SORT_OPTIONS.RECOMMENDED ? undefined : value,
+      }),
     [updateFilters]
   )
   const setCategoryFilter = useCallback(
@@ -197,6 +201,7 @@ export function useFilters(
           endpointType: endpointTypeFilter,
           tag: tagFilter,
           sortBy,
+          modelOrder,
         },
         groups
       ),
@@ -211,6 +216,7 @@ export function useFilters(
       endpointTypeFilter,
       tagFilter,
       sortBy,
+      modelOrder,
     ]
   )
   const activeFilterCount =

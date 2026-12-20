@@ -133,7 +133,9 @@ func TestPricingCatalogDatabaseMatrix(t *testing.T) {
 				ctx, _ := gin.CreateTestContext(recorder)
 				ctx.Request = httptest.NewRequest(http.MethodGet, "/api/pricing", nil)
 				if userID != 0 {
-					ctx.Set("id", userID)
+					user, err := model.GetUserCache(userID)
+					require.NoError(t, err)
+					user.WriteContext(ctx)
 				}
 				GetPricing(ctx)
 				var response catalogResponse

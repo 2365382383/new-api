@@ -110,5 +110,5 @@ func GetUsage(c *gin.Context) {
 }
 
 func billingQueryError(c *gin.Context, err error, kind string) {
-	c.JSON(200, gin.H{"error": types.OpenAIError{Message: err.Error(), Type: kind}})
+	c.JSON(200, gin.H{"error": types.OpenAIError{Message: common.PublicError(err).Error(), Type: kind}})
 }

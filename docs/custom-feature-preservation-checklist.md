@@ -88,8 +88,9 @@
 
 ### P-07 Relay 协议兼容与缓存写入计费
 
-- 必须保留：公开 Chat Completions 请求不会被自动改写为 Responses；Responses 的
-  cache creation/cache write 用量会进入账务和日志；旧音频完成倍率配置继续有效。
+- 必须保留：Chat Completions 到 Responses 由官方 `global.chat_completions_to_responses_policy`
+  控制，按所选渠道和模型匹配。Responses 的 cache creation/cache write 用量进入账务和日志，
+  旧音频完成倍率配置继续有效。
 - 必须保留：Claude 流式响应缺少上游 output usage 时，按已接收文本和 tool-use 数量进行
   本地估算，向客户端补齐 `output_tokens`，并在账务快照中标记为 estimated；上游已经给出
   的 usage 不被覆盖，部分字段只补缺失值。
@@ -99,8 +100,7 @@
   `relay/channel/claude/relay-claude.go`、
   `relaykit/relayconvert/internal/claude_messages/to_oai_chat_resp.go`、
   `service/billing.go`、`service/log_info_generate.go`、相关 `setting` 配置。
-- 合并检查：区分协议转换、上游请求显示用量和实际扣费用量，不能只因上游返回字段
-  更少就丢弃 cache-write 计费；不要重新打开公共 Chat-to-Responses 自动转换。
+- 合并检查：区分协议转换、上游请求显示用量和实际扣费用量，保留 cache-write 用量进入计费的路径。
 - 验证入口：`relay/chat_completions_via_responses_test.go`、
   `relay/channel/openai/relay_responses_billing_test.go`、相关 relay/service 测试。
 

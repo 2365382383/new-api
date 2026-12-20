@@ -116,6 +116,7 @@ export function usePricingData(enabled = true) {
     catalogReady: Boolean(data),
     endpointMap: data?.supported_endpoint ?? {},
     autoGroups: data?.auto_groups ?? [],
+    modelOrder: data?.model_order,
     isLoading,
     error,
     refetch,
