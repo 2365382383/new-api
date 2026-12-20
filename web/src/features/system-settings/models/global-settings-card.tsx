@@ -24,7 +24,9 @@ import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -49,6 +51,27 @@ import { useUpdateOption } from '../hooks/use-update-option'
 
 const thinkingBlacklistExample = JSON.stringify(
   ['moonshotai/kimi-k2-thinking', 'kimi-k2-thinking', 're:.*@sha256:.*'],
+  null,
+  2
+)
+
+const chatToResponsesPolicyExample = JSON.stringify(
+  {
+    enabled: true,
+    all_channels: false,
+    channel_ids: [1, 2],
+    model_patterns: ['^gpt-4o.*$', '^gpt-5.*$'],
+  },
+  null,
+  2
+)
+
+const chatToResponsesPolicyAllChannelsExample = JSON.stringify(
+  {
+    enabled: true,
+    all_channels: true,
+    model_patterns: ['^gpt-4o.*$', '^gpt-5.*$'],
+  },
   null,
   2
 )
@@ -220,15 +243,20 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
           <div className='space-y-4'>
             <div className='flex items-center gap-2'>
               <h3 className='text-base font-semibold'>
-                {`${t('ChatCompletions -> Responses Compatibility')} (${t('Disabled')})`}
+                {t('ChatCompletions -> Responses Compatibility')}
               </h3>
+              <StatusBadge
+                label={t('Preview')}
+                variant='neutral'
+                copyable={false}
+              />
             </div>
 
             <Alert>
-              <AlertTitle>{t('Disabled')}</AlertTitle>
+              <AlertTitle>{t('Warning')}</AlertTitle>
               <AlertDescription>
                 {t(
-                  'Automatic public-endpoint protocol conversion has been removed. This setting is kept only for backward-compatible storage and no longer affects public chat/completions or Claude endpoints.'
+                  'This feature is experimental. Configuration format and behavior may change.'
                 )}
               </AlertDescription>
             </Alert>
@@ -238,9 +266,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
               name='global.chat_completions_to_responses_policy'
               render={({ field }) => (
                 <FormItem>
-                  <FormLabel>
-                    {`${t('Policy JSON')} (${t('Legacy Format (JSON Object)')})`}
-                  </FormLabel>
+                  <FormLabel>{t('Policy JSON')}</FormLabel>
                   <FormControl>
                     <JsonCodeEditor
                       value={field.value}
@@ -248,12 +274,42 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
                       name={field.name}
                       onBlur={field.onBlur}
                       textareaRef={field.ref}
-                      placeholder='{}'
+                      placeholder={`${t('Example (specific channels):')}\n${chatToResponsesPolicyExample}\n\n${t('Example (all channels):')}\n${chatToResponsesPolicyAllChannelsExample}`}
                     />
                   </FormControl>
                   <FormDescription>
                     {t('Empty value will be saved as {}.')}
                   </FormDescription>
+                  <div className='flex flex-wrap gap-2'>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      onClick={() =>
+                        form.setValue(
+                          'global.chat_completions_to_responses_policy',
+                          chatToResponsesPolicyExample,
+                          { shouldDirty: true }
+                        )
+                      }
+                    >
+                      {t('Fill example (specific channels)')}
+                    </Button>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      size='sm'
+                      onClick={() =>
+                        form.setValue(
+                          'global.chat_completions_to_responses_policy',
+                          chatToResponsesPolicyAllChannelsExample,
+                          { shouldDirty: true }
+                        )
+                      }
+                    >
+                      {t('Fill example (all channels)')}
+                    </Button>
+                  </div>
                   <FormMessage />
                 </FormItem>
               )}
