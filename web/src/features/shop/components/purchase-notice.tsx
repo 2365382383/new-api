@@ -44,12 +44,7 @@ export function ShopPurchaseNotice(props: {
           <ul className='list-disc space-y-1 ps-4'>
             <li>
               {t(
-                'If your subscription is interrupted, compensation is calculated by day. Account bans are not covered.'
-              )}
-            </li>
-            <li>
-              {t(
-                'Bulk account registration, unusual IP activity, usage beyond limits, and high concurrency can trigger account restrictions.'
+                'Subscription interruptions are compensated by the day. Account bans (which may be triggered by low-quality email addresses, accounts that are too new, bulk registration, unusual IP environments, excessive usage, and high concurrency) are not compensated.'
               )}
             </li>
             <li>
