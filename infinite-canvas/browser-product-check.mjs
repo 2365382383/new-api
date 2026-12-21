@@ -29,6 +29,12 @@ const timestamp = Date.now();
 const project = { id: "existing", title: "保留旧画布", createdAt: new Date(timestamp).toISOString(), updatedAt: new Date(timestamp).toISOString(), nodes: [{ id: "text-one", type: "text", title: "中文旧内容", position: { x: 0, y: 0 }, width: 200, height: 100, metadata: { content: "不可丢失的节点" } }], connections: [], chatSessions: [], activeChatId: null, backgroundMode: "lines", showImageInfo: false, viewport: { x: 0, y: 0, k: 1 } };
 let projectRevision = 1;
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+const portraitCover = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAZAAAAKAAQAAAACa+hNnAAAAbklEQVR42u3ZMREAAAgDsfo3DRrYOEj2N9AmAAAAwDk1JpFIJBKJRCKRSCQSiWR7AgAAAPj3LSQSiUQikUgkEolEIpH49wEAAAD/vkQikUgkEolEIpFIJBL/PgAAAODfl0gkEolEIpFIJBKJ5EHSsg9FIxXK7BEAAAAASUVORK5CYII=", "base64");
+const shortPrompt = "生成一张本地提示词库测试图片";
+const longPrompt = [
+  ...Array.from({ length: 32 }, (_, index) => `第 ${index + 1} 段构图与光线说明`),
+  "unbroken".repeat(80),
+].join("\n");
 const fixtureModels = [
   { name: "gpt-image-2", group: expectedGroup, capability: "image", image_capabilities: { provider: "openai", size_mode: "aspect_ratio_resolution", sizes: [], aspect_ratios: ["1:1", "16:9"], resolutions: ["1K", "2K"], qualities: ["auto", "high"], output_formats: ["png", "jpeg"], default_aspect_ratio: "1:1", default_resolution: "1K", default_quality: "auto", default_output_format: "png", supports_editing: true, supports_moderation: false, supports_output_compression: true, max_images: 2 } },
   { name: "gpt-image-2", group: "GPT-Pro-正价", capability: "image", image_capabilities: { provider: "gemini", size_mode: "aspect_ratio_resolution", sizes: [], aspect_ratios: ["1:1", "16:9"], resolutions: ["1K", "2K"], qualities: [], output_formats: [], supports_editing: false, supports_moderation: false, supports_output_compression: false, max_images: 1 } },
@@ -55,11 +61,11 @@ const server = http.createServer(async (request, response) => {
     send(response, 200, {
       schema_version: 1,
       generated_at: new Date(timestamp).toISOString(),
-      total: 1,
+      total: 2,
       items: [{
         id: "fixture-prompt-1",
         title: "测试精选提示词",
-        prompt: "生成一张本地提示词库测试图片",
+        prompt: shortPrompt,
         description: "验证提示词目录与本地媒体路径",
         tags: ["测试标签"],
         author: "fixture",
@@ -69,12 +75,16 @@ const server = http.createServer(async (request, response) => {
         mode: "generate",
         cover: "media/test-cover.png",
         references: [],
+      }, {
+        id: "fixture-prompt-2",
+        title: "长提示词测试",
+        prompt: longPrompt,
       }],
     });
     return;
   }
   if (url.pathname === "/prompt-catalog/media/test-cover.png") {
-    send(response, 200, Buffer.from(png, "base64"), "image/png");
+    send(response, 200, portraitCover, "image/png");
     return;
   }
   if (url.pathname.startsWith("/api/")) {
@@ -294,14 +304,42 @@ try {
   await frame.getByRole("link", { name: "提示词库", exact: true }).click();
   await frame.getByText("测试精选提示词", { exact: true }).waitFor();
   await frame.getByText("精选提示词", { exact: true }).first().waitFor();
-  const promptCover = frame.getByRole("img", { name: "测试精选提示词", exact: true });
-  await promptCover.waitFor();
-  await promptCover.evaluate(async (element) => {
-    await element.decode();
-    if (element.naturalWidth !== 1) {
-      throw new Error("Prompt catalog cover did not load");
-    }
+  await frame.getByRole("heading", { name: "测试精选提示词", exact: true }).click();
+  const shortDialog = frame.getByRole("dialog", { name: "测试精选提示词", exact: true });
+  const promptCover = shortDialog.getByRole("img", { name: "测试精选提示词", exact: true });
+  const copy = shortDialog.getByRole("button", { name: "复制提示词", exact: true });
+  await copy.click({ trial: true });
+  const coverSize = await promptCover.evaluate(async (image) => {
+    await image.decode();
+    return { width: image.clientWidth, height: image.clientHeight, naturalWidth: image.naturalWidth, naturalHeight: image.naturalHeight };
   });
+  const promptTextBox = await shortDialog.getByText(shortPrompt, { exact: true }).boundingBox();
+  const copyBox = await copy.boundingBox();
+  assert.ok(promptTextBox && copyBox);
+  assert.ok(copyBox.y - (promptTextBox.y + promptTextBox.height) < 100, "short prompt must keep the copy button near the text");
+  assert.ok(coverSize.naturalWidth > 0, "prompt catalog cover must load");
+  assert.ok(Math.abs(coverSize.width / coverSize.height - coverSize.naturalWidth / coverSize.naturalHeight) < 0.05, "the preview must keep the cover's aspect ratio");
+  await shortDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await shortDialog.waitFor({ state: "hidden" });
+
+  await page.setViewportSize({ width: 1440, height: 620 });
+  await frame.getByRole("heading", { name: "长提示词测试", exact: true }).click();
+  const longDialog = frame.getByRole("dialog", { name: "长提示词测试", exact: true });
+  const copyLongPrompt = longDialog.getByRole("button", { name: "复制提示词", exact: true });
+  await copyLongPrompt.click({ trial: true });
+  const scroll = await longDialog.locator(".ant-modal-body").evaluate((body) => {
+    body.scrollTop = body.scrollHeight;
+    return { top: body.scrollTop, overflowsHorizontally: body.scrollWidth > body.clientWidth };
+  });
+  assert.ok(scroll.top > 0, "long prompts must scroll inside the dialog");
+  assert.equal(scroll.overflowsHorizontally, false, "long unbroken text must wrap");
+  assert.equal(await copyLongPrompt.evaluate((button) => {
+    const { top, bottom } = button.getBoundingClientRect();
+    return top >= 0 && bottom <= window.innerHeight;
+  }), true, "the copy button must stay visible while the prompt scrolls");
+  await longDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await longDialog.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await frame.getByRole("link", { name: "视频创作台", exact: true }).click();
   await frame.getByRole("heading", { name: "视频创作台", exact: true }).waitFor();
   const videoPrompt = frame.getByPlaceholder("描述镜头运动、主体动作、场景氛围和画面风格", { exact: true });
