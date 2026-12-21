@@ -182,11 +182,12 @@ func pricingByModelName(pricings []model.Pricing) map[string]model.Pricing {
 	return byName
 }
 
-func modelSquareData[T any](t *testing.T, handler gin.HandlerFunc, path, userGroup string) T {
+func modelSquareData[T any](t *testing.T, handler gin.HandlerFunc, path, userGroup string, role int) T {
 	t.Helper()
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
+	ctx.Set("role", role)
 	if userGroup != "" {
 		common.SetContextKey(ctx, constant.ContextKeyUserGroup, userGroup)
 	}
@@ -201,11 +202,21 @@ func modelSquareData[T any](t *testing.T, handler gin.HandlerFunc, path, userGro
 	return response.Data
 }
 
+func seedModelSquareChannel(t *testing.T, db *gorm.DB) int {
+	t.Helper()
+	channel := model.Channel{
+		Name: "model-square", Type: constant.ChannelTypeOpenAI,
+		Status: common.ChannelStatusEnabled, Key: "test-only",
+	}
+	require.NoError(t, db.Create(&channel).Error)
+	return channel.Id
+}
+
 func TestModelSquareGroupVisibility(t *testing.T) {
-	originalGroups := setting.UserUsableGroups2JSONString()
+	originalDescriptions, originalPublic := setting.GroupAccessSnapshotJSON()
 	originalRatios := ratio_setting.GroupRatio2JSONString()
 	t.Cleanup(func() {
-		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalGroups))
+		require.NoError(t, setting.UpdateGroupAccessSnapshot(originalDescriptions, originalPublic))
 		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
 	})
 
@@ -215,23 +226,24 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 				t.Skip("set " + dialect.env + " to run this database")
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
-			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+			require.NoError(t, setting.UpdateGroupAccessSnapshot(`{"default":"Public"}`, common.GetPointer(`{"default":true}`)))
 			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"internal":2}`))
+			channelID := seedModelSquareChannel(t, db)
 			require.NoError(t, db.Create(&[]model.Ability{
-				{Model: "shared", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "shared", Group: "internal", ChannelId: 1, Enabled: true},
-				{Model: "private-only", Group: "internal", ChannelId: 1, Enabled: true},
-				{Model: "wildcard", Group: "all", ChannelId: 1, Enabled: true},
-				{Model: "wildcard", Group: "internal", ChannelId: 1, Enabled: true},
+				{Model: "shared", Group: "default", ChannelId: channelID, Enabled: true},
+				{Model: "shared", Group: "internal", ChannelId: channelID, Enabled: true},
+				{Model: "private-only", Group: "internal", ChannelId: channelID, Enabled: true},
+				{Model: "wildcard", Group: "all", ChannelId: channelID, Enabled: true},
+				{Model: "wildcard", Group: "internal", ChannelId: channelID, Enabled: true},
 			}).Error)
 			model.InvalidatePricingCache()
 			t.Cleanup(model.InvalidatePricingCache)
 
-			guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
+			guest := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "", common.RoleGuestUser))
 			assert.Equal(t, []string{"default"}, guest["shared"].EnableGroup)
 			assert.Equal(t, []string{"all"}, guest["wildcard"].EnableGroup)
 			assert.NotContains(t, guest, "private-only")
-			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "internal"))
+			member := pricingByModelName(modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "internal", common.RoleCommonUser))
 			assert.ElementsMatch(t, []string{"default", "internal"}, member["shared"].EnableGroup)
 			assert.Equal(t, []string{"internal"}, member["private-only"].EnableGroup)
 
@@ -244,25 +256,25 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 			}).Error)
 			const detailPath = "/api/perf-metrics?model=shared"
 			const summaryPath = "/api/perf-metrics/summary?recent_model=private-only"
-			detail := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "")
+			detail := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "", common.RoleGuestUser)
 			require.Len(t, detail.Groups, 1)
 			assert.Equal(t, "default", detail.Groups[0].Group)
-			denied := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "")
+			denied := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "", common.RoleGuestUser)
 			assert.Empty(t, denied.Groups)
-			summary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "")
+			summary := modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "", common.RoleGuestUser)
 			require.Len(t, summary.Models, 1)
 			assert.Equal(t, "shared", summary.Models[0].ModelName)
 			assert.Equal(t, 100.0, summary.Models[0].SuccessRate)
 			assert.NotContains(t, summary.RecentSuccessSeries, "private-only")
-			allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "internal")
+			allowed := modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath+"&group=internal", "internal", common.RoleCommonUser)
 			require.Len(t, allowed.Groups, 1)
 			assert.Equal(t, "internal", allowed.Groups[0].Group)
 
-			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{}`))
-			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", ""))
-			assert.Empty(t, modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "").Groups)
-			assert.Empty(t, modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "").Models)
-			dashboard := modelSquareData[perfmetrics.SummaryAllResult](t, GetDashboardPerfMetricsSummary, "/api/data/perf-metrics/summary", "")
+			require.NoError(t, setting.UpdateGroupAccessSnapshot(`{"default":"Public"}`, common.GetPointer(`{}`)))
+			assert.Empty(t, modelSquareData[[]model.Pricing](t, GetPricing, "/api/pricing", "", common.RoleGuestUser))
+			assert.Empty(t, modelSquareData[perfmetrics.QueryResult](t, GetPerfMetrics, detailPath, "", common.RoleGuestUser).Groups)
+			assert.Empty(t, modelSquareData[perfmetrics.SummaryAllResult](t, GetPerfMetricsSummary, summaryPath, "", common.RoleGuestUser).Models)
+			dashboard := modelSquareData[perfmetrics.SummaryAllResult](t, GetDashboardPerfMetricsSummary, "/api/data/perf-metrics/summary", "", common.RoleAdminUser)
 			assert.Len(t, dashboard.Models, 2)
 			require.NotNil(t, dashboard.Summary)
 			assert.Equal(t, 33.33, dashboard.Summary.SuccessRate)
@@ -271,11 +283,13 @@ func TestModelSquareGroupVisibility(t *testing.T) {
 }
 
 func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {
-	originalGroups := setting.UserUsableGroups2JSONString()
+	originalDescriptions, originalPublic := setting.GroupAccessSnapshotJSON()
+	originalRatios := ratio_setting.GroupRatio2JSONString()
 	originalOrder := *operation_setting.GetModelSquareSetting()
 	originalDataExport := common.DataExportEnabled
 	t.Cleanup(func() {
-		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(originalGroups))
+		require.NoError(t, setting.UpdateGroupAccessSnapshot(originalDescriptions, originalPublic))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(originalRatios))
 		*operation_setting.GetModelSquareSetting() = originalOrder
 		common.DataExportEnabled = originalDataExport
 	})
@@ -290,14 +304,16 @@ func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {
 			// covered in the service tests and the query is checked directly below.
 			common.DataExportEnabled = false
 			*operation_setting.GetModelSquareSetting() = operation_setting.ModelSquareSetting{SortMode: "manual", SortMetric: "tokens", SortDays: 7, SortModels: []string{}}
-			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Public"}`))
+			require.NoError(t, setting.UpdateGroupAccessSnapshot(`{"default":"Public"}`, common.GetPointer(`{"default":true}`)))
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":2}`))
+			channelID := seedModelSquareChannel(t, db)
 			vendor := model.Vendor{Name: "Acme", Icon: "Acme.Color"}
 			require.NoError(t, db.Create(&vendor).Error)
 			require.NoError(t, db.Create(&model.Model{ModelName: "vip-only", Icon: "Vip.Color", VendorID: vendor.Id, Status: 1}).Error)
 			require.NoError(t, db.Create(&[]model.Ability{
-				{Model: "alpha", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "gamma", Group: "default", ChannelId: 1, Enabled: true},
-				{Model: "vip-only", Group: "vip", ChannelId: 1, Enabled: true},
+				{Model: "alpha", Group: "default", ChannelId: channelID, Enabled: true},
+				{Model: "gamma", Group: "default", ChannelId: channelID, Enabled: true},
+				{Model: "vip-only", Group: "vip", ChannelId: channelID, Enabled: true},
 			}).Error)
 			model.InvalidatePricingCache()
 			t.Cleanup(model.InvalidatePricingCache)
@@ -340,7 +356,7 @@ func TestModelSquareOrderFollowsSavedSetting(t *testing.T) {
 				{ModelName: "alpha"},
 				{ModelName: "gamma"},
 				{ModelName: "vip-only", Icon: "Vip.Color", VendorName: "Acme", VendorIcon: "Acme.Color"},
-			}, modelSquareData[[]modelSquareUsage](t, GetModelSquareUsage, "/api/models/square_usage?days=7", ""))
+			}, modelSquareData[[]modelSquareUsage](t, GetModelSquareUsage, "/api/models/square_usage?days=7", "", common.RoleAdminUser))
 
 			require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
 			now := time.Now().Unix()

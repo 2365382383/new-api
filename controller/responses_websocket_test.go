@@ -932,7 +932,7 @@ func TestClaudeResponsesFailureFixedPrice(t *testing.T) {
 				attempts.Add(1)
 				var token model.Token
 				if assert.NoError(t, model.DB.First(&token, fixture.token.Id).Error) {
-					assert.Equal(t, 2000, token.RemainQuota, "the fixed price is reserved before the request")
+					assert.EqualValues(t, 2000, token.RemainQuota, "the fixed price is reserved before the request")
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = fmt.Fprint(w, `data: {"type":"message_start","message":{"id":"m1","model":"claude-test","usage":{"input_tokens":12,"output_tokens":1}}}`+"\n\n")
@@ -967,7 +967,7 @@ func TestClaudeResponsesFailureFixedPrice(t *testing.T) {
 				require.EventuallyWithT(t, func(check *assert.CollectT) {
 					var token model.Token
 					require.NoError(check, model.DB.First(&token, fixture.token.Id).Error)
-					assert.Equal(check, 3000, token.RemainQuota)
+					assert.EqualValues(check, 3000, token.RemainQuota)
 				}, 3*time.Second, 10*time.Millisecond)
 			}
 			assertResponsesWSAccounting(t, fixture, tc.quotas)

@@ -4,7 +4,7 @@
 
 ## 1. 当前范围
 
-- 当前第 4 节包含 40 项现行自研功能和业务契约。
+- 当前第 4 节包含 41 项现行自研功能和业务契约。
 - 条目只描述当前必须保留的行为、数据边界、配置键、代码位置和验证入口。
 - 上游实现只有在当前行为满足本条契约时才可采用；不以文件名称、历史提交或冲突结果代替行为验证。
 - 已退休、已被上游完整覆盖或仅属测试治理的内容不列入当前保护项。
@@ -30,14 +30,16 @@
 
 ### P-01 Fork 镜像发布与多架构产物
 
-- 必须保留：GitHub Actions 为 `QLHazyCoder/new-api` 发布 GHCR 镜像；`main` 推送生成
-  amd64、arm64 和多架构 manifest，并更新 `latest`。构建摘要和 manifest 失败信息必须
+- 必须保留：GitHub Actions 以 fork 仓库所有者的小写名称发布 GHCR 镜像，当前为
+  `ghcr.io/2365382383/new-api`。`main` 推送生成 amd64、arm64 和多架构 manifest，并更新
+  `latest`。构建摘要和 manifest 失败信息必须
   保持可读，不能退回到上游作者的镜像命名或只发布单架构镜像。
 - 当前位置：`.github/workflows/docker-build.yml`。
 - 合并检查：确认 owner、小写 GHCR 路径、`main-<short-sha>` 标签、`latest`、两个架构
   和 manifest Job 均仍存在；以 GitHub Actions 为构建验收，不在本机做 Docker 构建替代。
 - 验证入口：推送 `main` 后由 GitHub Actions 自动运行；需要追溯时使用
-  `gh run view <head-sha> --repo QLHazyCoder/new-api` 确认 amd64、arm64 和 manifest Job。
+  `gh run list --workflow docker-build.yml --commit <head-sha> --repo 2365382383/new-api`
+  找到运行编号，再用 `gh run view <run-id> --repo 2365382383/new-api` 确认两个架构和 manifest Job。
   本轮只登记入口，不等待或重复执行 Actions。
 
 ### P-03 钱包默认自定义充值金额
@@ -435,11 +437,12 @@
   审计表及用户字段必须同时兼容标准/快速迁移。审计事件写主库，日志库只保存结构化
   摘要；配置关闭证据留存时不得写入完整提示词或片段。
 - 验证入口：`model/sensitive_word_test.go`、`controller/sensitive_word_test.go`、
-  `controller/relay_test.go`、`controller/user_manage_test.go`、
+  `relay/request_billing_test.go`、`controller/user_manage_test.go`、
   `web/src/features/users/lib/__tests__/user-form.test.ts`、
   `web/src/features/users/components/__tests__/permissions.test.tsx`、
   `relaykit/**`，以及敏感词页面、用户抽屉和使用日志的前端 typecheck/build/lint。
-- 长提示词/观察模式故障修复涉及 `model/sensitive_word.go`、`controller/relay.go` 及其
+- 长提示词/观察模式故障修复涉及 `model/sensitive_word_audit.go`、`model/sensitive_word_runtime.go`、
+  `controller/relay.go` 及其
   模型/控制器回归测试；完整提示词字段、UTF-8 截断和审计失败类型必须继续保持。
 
 ### P-31 CC Switch 多来源导入
@@ -455,7 +458,7 @@
 - 数据/配置：无数据库迁移；新增来源必须同步更新注册表、界面选择、国际化静态键和来源
   构造测试，不能把来源配置重新散落回弹窗组件。
 - 验证入口：`web/src/features/keys/lib/__tests__/cc-switch-sources.test.ts`、
-  `web/src/features/keys/components/__tests__/cc-switch-dialog.test.tsx`。
+  `web/src/features/keys/components/dialogs/__tests__/cc-switch-dialog.test.tsx`。
 
 ### P-32 钱包额度 int64 与计费额度边界分离
 
@@ -473,12 +476,11 @@
 - 必须保留：`used_quota`、`request_count` 和渠道 `used_quota` 继续随正常请求累计，
   启用批量更新时由同一个 5 秒批量更新器合并写入；禁用批量更新时保持同步 SQL。普通
   钱包预扣与差额结算不能重复累计相同的用量或请求次数。
-- 必须保留：订阅、混合资金、异步任务和 Midjourney 继续使用持久操作状态和数据库事务，
-  不能改走普通钱包的 Redis 快速路径。任务提交结果先与 settlement intent 同事务持久化，
-  资金、Token、分摊、用量和任务最终状态再同事务提交；退款先持久标记、可重试且不重复
-  加账。Midjourney 在请求上游前原子预留钱包与 Token，收到响应后先持久记录上游任务 ID/
-  响应码，再把任务与 settlement/refund 状态同事务关联。传输错误、结果未知或任务事务
-  失败时保留预留，用持久上游 ID 供人工核查。
+- 必须保留：单一订阅来源的预扣和结算使用持久账务操作。由该会话提交的异步任务与结算意图
+  一起写入，后续结算保留事务和恢复入口。混合资金记录订阅与钱包的分摊，钱包部分沿用余额缓存
+  和数据库回退路径。任务轮询在终态更新成功后再补扣或退款，上游结果未知时进入账务待核查。
+- 必须保留：Midjourney 先保存任务，再按钱包和 Token 分别记账。任务记录留有退款金额、
+  Token 和计费渠道，退款依据已记录的扣费项执行。
 - 必须保留：无 BillingSession 的实时流及兼容预扣/结算继续使用 `initial` 根记录和
   `request_id + phase` 幂等阶段；中途退出的预扣可进入待核查清单。
 - 必须保留：旧数据库值不缩放、不重算；标准/快速迁移后校验所有钱包字段为有符号 BIGINT，
@@ -499,7 +501,7 @@
   `model/wallet_quota_schema.go`、`model/quota_reserve.go`、`model/redis_billing.go`、
   `model/utils.go`、`model/user.go`、`model/token.go`、`model/billing_operation.go`、
   `model/task_billing_operation.go`、
-  `model/midjourney.go`、`model/midjourney_billing_operation.go`、`model/subscription.go`、
+  `model/midjourney.go`、`model/subscription.go`、
   `service/billing_session.go`、`service/task_billing.go`、`service/task_polling.go`、
   `service/billing_recovery.go`、`service/midjourney.go`、`relay/mjproxy_handler.go`、
   `controller/token.go`、`controller/billing.go`、
@@ -508,10 +510,9 @@
   `relay/channel/task/jsplugin/adaptor.go`、`model/billing_transaction.go`、`.env.example`、
   `web/src/lib/format.ts`。
 - 数据/迁移：钱包字段迁移必须保留默认值、索引、空值行为和历史 raw quota；写入大额度后不能
-  回滚到仍带有旧钱包 int32 校验的版本。`billing_operations` 与 `midjourneys` 只追加账务状态、
-  请求关联及上游结果列；操作唯一键为 `(request_id, phase)`，既有行不回填、不改账；发布必须
-  停止旧实例处理在途账务后再切流，
-  历史不可判定差额只生成审计报告，不自动改账。
+  回滚到仍带有旧钱包 int32 校验的版本。`billing_operations` 的操作唯一键为
+  `(request_id, phase)`。`midjourneys` 依赖已保存的 `quota`、`token_id` 和
+  `billing_channel_id` 退款。既有行不回填、不改账，历史不可判定差额只生成审计报告。
 - 验证入口：`common/wallet_quota_test.go`、`model/wallet_quota_test.go`、
   `model/quota_reserve_test.go`、`model/user_update_test.go`、
   `model/billing_operation_database_matrix_test.go`、
@@ -789,7 +790,7 @@
   Redis 配额变更成功后的数据库增量走上游批量更新器。Redis 不可用时回退到数据库条件
   更新并失效旧缓存；批量更新器的每次落库必须经过计费事务重试/用户队列，失败增量必须
   重新入队。Redis 计费缓存沿用 Redis 客户端的传输超时，不使用过短的固定请求上下文截止时间，
-  避免正常 Redis 排队被误判为缓存失败。订阅、任务和其他跨表账务继续使用用户/渠道队列、
+  避免正常 Redis 排队被误判为缓存失败。使用持久账务操作的跨表结算继续使用用户/渠道队列、
   数据库行锁、幂等阶段和整事务重试，队列不能跳过或改变 quota、订阅、令牌、request_count、
   channel 使用量和账务提交。
 - 必须保留：账务恢复遇到 `record not found`、订阅已超额或持久意图不完整等确定性错误时，
@@ -802,7 +803,7 @@
 - 当前位置：`controller/misc.go`、`controller/health_test.go`、`router/main.go`、
   `model/option.go`、`model/request_policy.go`、`model/billing_transaction.go`、
   `model/redis_billing.go`、`service/billing_session.go`、`pkg/billing_metrics/**`、
-  `.env.example`、`deploy/docker-compose.yml`。
+  `.env.example`，以及外层部署仓库的 `../deploy/docker-compose.yml`。
 - 数据/配置：`BILLING_LOCK_WAIT_TIMEOUT_SECONDS` 默认 10 秒，设为 0 使用数据库服务端默认值；
   `BILLING_REDIS_FAST_PATH` 默认在 Redis 可用时启用，设为 `false` 回退数据库计费路径；
   `BATCH_UPDATE_ENABLED=true` 与 `BATCH_UPDATE_INTERVAL=5` 控制普通钱包和统计增量落库。
@@ -894,7 +895,7 @@
 
 ## 5. 当前审查状态
 
-- 当前保护项数量：40。
+- 当前保护项数量：41。
 - 当前条目中的路径、配置、验证入口和行为描述是唯一维护对象。
 - P-01 的 GitHub Actions、P-05 的 390px/768px/桌面响应式 smoke、P-39 的 Canvas 真实浏览器验收由用户或发布流程执行。
 - 任何后续维护只更新当前功能状态，不追加提交历史或变更时间线。
