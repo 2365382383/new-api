@@ -43,7 +43,7 @@ await i18n.use(initReactI18next).init({
     en: {
       translation: {
         Application: 'Application',
-        'Antigravity CLI': 'Antigravity CLI',
+        Antigravity: 'Antigravity',
         Cancel: 'Cancel',
         'Claude Code': 'Claude Code',
         'Claude Desktop': 'Claude Desktop',
@@ -71,6 +71,7 @@ await i18n.use(initReactI18next).init({
         'Use the latest version of CC Switch':
           'Use the latest version of CC Switch',
         WorkBuddy: 'WorkBuddy',
+        ZCode: 'ZCode',
       },
     },
   },
@@ -111,7 +112,7 @@ describe('CC Switch dialog', () => {
     renderDialog()
 
     for (const app of [
-      'Antigravity CLI',
+      'Antigravity',
       'Claude Code',
       'Claude Desktop',
       'Codex',
@@ -127,6 +128,7 @@ describe('CC Switch dialog', () => {
       'OpenCode',
       'Pi',
       'WorkBuddy',
+      'ZCode',
     ]) {
       expect(screen.getByRole('radio', { name: app })).toBeInTheDocument()
     }

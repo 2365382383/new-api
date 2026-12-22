@@ -49,6 +49,7 @@ describe('CC Switch source registry', () => {
       'omp',
       'copilot',
       'workbuddy',
+      'zcode',
     ])
     expect(
       new Set(CCSWITCH_SOURCES.map((source) => source.defaultName))
@@ -146,6 +147,7 @@ describe('CC Switch source registry', () => {
       ['omp', '/v1', 'openai_chat'],
       ['copilot', '/v1', 'openai_chat'],
       ['workbuddy', '/v1/chat/completions', 'openai_chat'],
+      ['zcode', '/v1', 'openai_chat'],
     ] as const
 
     for (const [appId, endpointSuffix, apiFormat] of expected) {

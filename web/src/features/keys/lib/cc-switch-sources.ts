@@ -34,6 +34,7 @@ export type CCSwitchApp =
   | 'omp'
   | 'copilot'
   | 'workbuddy'
+  | 'zcode'
 
 type CCSwitchApiFormat =
   | 'anthropic'
@@ -103,7 +104,7 @@ export const CCSWITCH_SOURCES: readonly CCSwitchSource[] = [
   },
   {
     appId: 'agy',
-    labelKey: 'Antigravity CLI',
+    labelKey: 'Antigravity',
     defaultName: 'coder',
     endpointSuffix: '',
     modelFields: SINGLE_MODEL_FIELDS,
@@ -190,6 +191,14 @@ export const CCSWITCH_SOURCES: readonly CCSwitchSource[] = [
     labelKey: 'WorkBuddy',
     defaultName: 'coder',
     endpointSuffix: '/v1/chat/completions',
+    modelFields: SINGLE_MODEL_FIELDS,
+    apiFormat: 'openai_chat',
+  },
+  {
+    appId: 'zcode',
+    labelKey: 'ZCode',
+    defaultName: 'coder',
+    endpointSuffix: '/v1',
     modelFields: SINGLE_MODEL_FIELDS,
     apiFormat: 'openai_chat',
   },

@@ -459,7 +459,7 @@ export const STATIC_I18N_KEYS = [
   'Monthly',
 
   // CC Switch dialog
-  'Antigravity CLI',
+  'Antigravity',
   'Claude Code',
   'Claude Desktop',
   'DeepSeek Harness',
@@ -481,6 +481,7 @@ export const STATIC_I18N_KEYS = [
   'Enter model name',
   'Use the latest version of CC Switch',
   'WorkBuddy',
+  'ZCode',
 
   // User binding dialog
   'Account Binding Management',

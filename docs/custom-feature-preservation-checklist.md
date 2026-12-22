@@ -448,9 +448,9 @@
 ### P-31 CC Switch 多来源导入
 
 - 必须保留：密钥页面的 CC Switch 导入支持由集中来源注册表驱动；当前支持 Claude、Codex、
-  Claude Desktop、Gemini、Antigravity CLI、Grok Build、OpenCode、OpenClaw、Hermes、Pi、
-  MiniMax Code、Kimi Code、DeepSeek Harness、Oh My Pi、GitHub Copilot CLI 和 WorkBuddy
-  共十六个来源；Claude Desktop 使用 Anthropic 格式，不再显示旧的“不支持”分支。
+  Claude Desktop、Gemini、Antigravity、Grok Build、OpenCode、OpenClaw、Hermes、Pi、
+  MiniMax Code、Kimi Code、DeepSeek Harness、Oh My Pi、GitHub Copilot CLI、WorkBuddy 和
+  ZCode 共十七个来源；Claude Desktop 使用 Anthropic 格式，不再显示旧的“不支持”分支。
 - 必须保留：来源专属 endpoint、模型字段和默认名称保持独立；服务地址规范化会去除尾部
   `/v1` 和斜杠，深链参数必须进行 URL 编码，缺少必填模型时不能生成导入链接。
 - 当前位置：`web/src/features/keys/lib/cc-switch-sources.ts`、
