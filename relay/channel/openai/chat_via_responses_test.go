@@ -143,6 +143,62 @@ func TestOaiResponsesToChatStreamHandlerConvertsSSEOrderAndUsage(t *testing.T) {
 	)
 }
 
+func TestOaiResponsesToChatStreamHandlerEndsConvertedErrorAsSSE(t *testing.T) {
+	oldMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(oldMode) })
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	body := strings.Join([]string{
+		`data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-test","created_at":1710000000}}`,
+		`data: {"type":"response.output_text.delta","delta":"hello"}`,
+		`data: {"type":"response.failed","response":{"status":"failed","error":{"type":"server_error","code":"server_error","message":"upstream failed"},"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}`,
+		`data: [DONE]`,
+		``,
+	}, "\n")
+	for _, tc := range []struct {
+		name           string
+		format         types.RelayFormat
+		wantOutput     string
+		wantErrorEvent string
+		wantDone       bool
+	}{
+		{
+			name:           "OpenAI chat",
+			format:         types.RelayFormatOpenAI,
+			wantOutput:     `"content":"hello"`,
+			wantErrorEvent: `data: {"error":`,
+			wantDone:       true,
+		},
+		{
+			name:           "Claude Messages",
+			format:         types.RelayFormatClaude,
+			wantOutput:     `"text":"hello"`,
+			wantErrorEvent: "event: error\ndata: ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+			info.RelayFormat = tc.format
+			usage, err := OaiResponsesToChatStreamHandler(c, info, resp)
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			assert.Equal(t, 5, usage.TotalTokens)
+			assert.True(t, info.StreamStatus.ResponseFailed())
+			got := recorder.Body.String()
+			assert.Equal(t, http.StatusOK, recorder.Code, "the stream status is already committed")
+			assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+			assert.Contains(t, got, tc.wantOutput)
+			assert.Equal(t, 1, strings.Count(got, tc.wantErrorEvent))
+			assert.Contains(t, got, "upstream failed")
+			assert.NotContains(t, got, "\n{\"error\":", "do not append a bare JSON body to SSE")
+			if tc.wantDone {
+				assert.Contains(t, got, "data: [DONE]")
+			}
+		})
+	}
+}
 func TestOaiResponsesToChatStreamHandlerConvertsClaudeSSETerminalsAndUsage(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
