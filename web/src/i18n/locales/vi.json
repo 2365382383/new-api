@@ -5992,6 +5992,8 @@
     "Returned: {{processed}}": "Trả về: {{processed}}",
     "Reuse prompt": "Tái sử dụng mô tả",
     "Reveal API key": "Hiển thị khóa API",
+    "Read Session": "Đọc phiên",
+    "Read the ChatGPT Session JSON submitted with a paid shop order.": "Đọc JSON ChatGPT Session được gửi cùng đơn hàng OpenAI đã thanh toán.",
     "Reveal full keys": "Xem khóa đầy đủ",
     "Reveal key": "Display key",
     "Revenue": "Doanh thu",

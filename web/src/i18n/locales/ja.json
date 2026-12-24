@@ -5992,6 +5992,8 @@
     "Returned: {{processed}}": "返却：{{processed}} 件",
     "Reuse prompt": "プロンプトを再利用",
     "Reveal API key": "APIキーを表示",
+    "Read Session": "セッションを読み取る",
+    "Read the ChatGPT Session JSON submitted with a paid shop order.": "支払い済みの OpenAI 注文で送信された ChatGPT Session JSON を読み取ります。",
     "Reveal full keys": "完全なキーを表示",
     "Reveal key": "キーを表示",
     "Revenue": "収益",

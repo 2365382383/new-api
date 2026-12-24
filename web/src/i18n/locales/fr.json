@@ -5992,6 +5992,8 @@
     "Returned: {{processed}}": "Renvoyés : {{processed}}",
     "Reuse prompt": "Réutiliser l’instruction",
     "Reveal API key": "Afficher la clé API",
+    "Read Session": "Lire la session",
+    "Read the ChatGPT Session JSON submitted with a paid shop order.": "Lire le JSON ChatGPT Session fourni avec une commande OpenAI payée.",
     "Reveal full keys": "Afficher les clés complètes",
     "Reveal key": "Révéler la clé",
     "Revenue": "Revenu",

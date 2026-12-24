@@ -488,3 +488,28 @@ func GetShopAdminOrder(ctx context.Context, number string, includePrivate bool) 
 		Where("order_no = ?", number).Take(&order).Error
 	return &order, err
 }
+
+// GetShopOrderSession returns the submitted ChatGPT Session for a paid OpenAI
+// order. Callers must enforce the dedicated shop_order:session permission.
+func GetShopOrderSession(ctx context.Context, number string) (string, error) {
+	if !shopOrderNo.MatchString(number) {
+		return "", gorm.ErrRecordNotFound
+	}
+	var order ShopOrder
+	if err := DB.WithContext(ctx).
+		Select("order_no", "product_type", "payment_status", "buyer_data").
+		Where("order_no = ?", number).
+		Take(&order).Error; err != nil {
+		return "", err
+	}
+	if order.ProductType != ShopProductOpenAI || order.PaymentStatus != ShopPaid {
+		return "", ErrShopSessionUnavailable
+	}
+	var data struct {
+		Session string `json:"session"`
+	}
+	if err := common.UnmarshalJsonStr(string(order.BuyerData), &data); err != nil || !validShopSubscriptionSession(data.Session) {
+		return "", ErrShopSessionUnavailable
+	}
+	return data.Session, nil
+}

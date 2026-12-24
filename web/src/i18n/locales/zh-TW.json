@@ -5992,6 +5992,8 @@
     "Returned: {{processed}}": "傳回 {{processed}} 個",
     "Reuse prompt": "重複使用提示詞",
     "Reveal API key": "顯示 API 金鑰",
+    "Read Session": "讀取 Session",
+    "Read the ChatGPT Session JSON submitted with a paid shop order.": "讀取已付款 OpenAI 商店訂單提交的 ChatGPT Session JSON。",
     "Reveal full keys": "檢視完整金鑰",
     "Reveal key": "顯示金鑰",
     "Revenue": "收入",

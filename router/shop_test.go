@@ -185,7 +185,7 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	require.NoError(t, err)
 	buyerSession, err := service.CreateLoginSession(buyer.Id, "password", "127.0.0.1", "test")
 	require.NoError(t, err)
-	shopScopes := []string{"shop_product:read", "shop_product:write", "shop_order:read", "shop_order:write"}
+	shopScopes := []string{"shop_product:read", "shop_product:write", "shop_order:read", "shop_order:write", "shop_order:session"}
 	_, err = service.NormalizeAccessTokenScopes(admin.Id, admin.Role, shopScopes)
 	require.NoError(t, err)
 	for _, scope := range shopScopes {
@@ -196,6 +196,7 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	productWriter := shopTestPAT(t, admin.Id, "shop_product:write")
 	orderReader := shopTestPAT(t, admin.Id, "shop_order:read")
 	orderWriter := shopTestPAT(t, admin.Id, "shop_order:write")
+	sessionReader := shopTestPAT(t, admin.Id, "shop_order:session")
 
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -215,6 +216,9 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	requireForbidden(http.MethodGet, "/api/shop/admin/products", buyerWithShopScope, nil, "AUTH_INSUFFICIENT_PRIVILEGE")
 	requireForbidden(http.MethodGet, "/api/shop/admin/orders", productReader, nil, "ACCESS_TOKEN_SCOPE_DENIED")
 	requireForbidden(http.MethodGet, "/api/shop/orders", orderReader, nil, "AUTH_SESSION_REQUIRED")
+	requireForbidden(http.MethodGet, "/api/shop/admin/order-session-access", orderReader, nil, "ACCESS_TOKEN_SCOPE_DENIED")
+	sessionAccess := shopTestRequest[struct{ Ready bool }](t, engine, http.MethodGet, "/api/shop/admin/order-session-access", sessionReader, nil, true)
+	assert.True(t, sessionAccess.Ready)
 	one := 1
 	item := model.ShopProductInput{
 		ProductType: model.ShopProductGemini, DeliveryMethod: model.ShopDeliveryManual, Name: "Gemini trial", Listed: true,
@@ -468,6 +472,19 @@ func runShopCheckout(t *testing.T, dialect gorm.Dialector, mode common.DatabaseT
 	assert.Equal(t, "158.00", planPayment.Form["money"])
 	require.Equal(t, "fail", pay("138.00", "subscription-payment"))
 	require.Equal(t, "success", pay("158.00", "subscription-payment"))
+	sessionPath := "/api/shop/admin/orders/" + planOrderNo + "/session"
+	type orderSessionResponse struct {
+		OrderNo  string `json:"order_no"`
+		FileName string `json:"file_name"`
+		Session  string `json:"session"`
+	}
+	planSession := shopTestRequest[orderSessionResponse](t, engine, http.MethodGet, sessionPath, sessionReader, nil, true)
+	assert.Equal(t, planOrderNo, planSession.OrderNo)
+	assert.Equal(t, planOrderNo+"-session.json", planSession.FileName)
+	assert.Equal(t, planCheckout.BuyerInput["session"], planSession.Session)
+	shopTestRequest[orderSessionResponse](t, engine, http.MethodGet, sessionPath, adminSession.AccessToken, nil, true)
+	requireForbidden(http.MethodGet, sessionPath, orderReader, nil, "ACCESS_TOKEN_SCOPE_DENIED")
+	shopTestRequest[any](t, engine, http.MethodGet, "/api/shop/admin/orders/"+delivered.OrderNo+"/session", sessionReader, nil, false)
 	planOrderPath := "/api/shop/admin/orders/" + planOrderNo
 	requireForbidden(http.MethodPost, planOrderPath, orderReader, map[string]string{"action": "deliver"}, "ACCESS_TOKEN_SCOPE_DENIED")
 	request(http.MethodPost, planOrderPath, orderWriter, map[string]string{"action": "deliver"}, true)

@@ -92,6 +92,7 @@ var accessTokenStaticResources = []AccessTokenResource{
 	{Resource: "shop_order", LabelKey: "Shop orders", group: AccessTokenGroupAdmin, minRole: common.RoleAdminUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View shop orders and their payment and fulfillment status."),
 		accessTokenEdit("Review and fulfill paid shop orders."),
+		{Action: "session", LabelKey: "Read Session", DescriptionKey: "Read the ChatGPT Session JSON submitted with a paid shop order."},
 	}},
 	{Resource: "model", LabelKey: "Models", group: AccessTokenGroupAdmin, minRole: common.RoleAdminUser, Actions: []authz.ActionDefinition{
 		accessTokenView("View models and vendors, and preview upstream sync."),

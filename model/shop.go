@@ -32,13 +32,14 @@ var shopProductTypes = map[string]shopProductPolicy{
 }
 
 var (
-	ErrShopInput       = errors.New("invalid shop input")
-	ErrShopUnavailable = errors.New("shop offer unavailable")
-	ErrShopPriceChange = errors.New("shop price changed")
-	ErrShopStock       = errors.New("shop stock unavailable")
-	ErrShopConflict    = errors.New("shop state conflict")
-	ErrShopPayment     = errors.New("shop payment mismatch")
-	ErrShopRegion      = errors.New("missing shop region")
+	ErrShopInput              = errors.New("invalid shop input")
+	ErrShopUnavailable        = errors.New("shop offer unavailable")
+	ErrShopPriceChange        = errors.New("shop price changed")
+	ErrShopStock              = errors.New("shop stock unavailable")
+	ErrShopConflict           = errors.New("shop state conflict")
+	ErrShopPayment            = errors.New("shop payment mismatch")
+	ErrShopSessionUnavailable = errors.New("shop order session unavailable")
+	ErrShopRegion             = errors.New("missing shop region")
 )
 
 type ShopProduct struct {

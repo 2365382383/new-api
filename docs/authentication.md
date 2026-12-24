@@ -164,9 +164,10 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 | `shop_product:read` | `GET /api/shop/admin/products` | 查询商品、地区、价格和上架状态 |
 | `shop_product:write` | `POST /api/shop/admin/products`、`PUT /api/shop/admin/products/:id`、`PATCH /api/shop/admin/products/:id` | 创建、编辑和上下架商品 |
 | `shop_order:read` | `GET /api/shop/admin/orders`、`GET /api/shop/admin/orders/:order_no` | 查询订单、付款状态和交付进度 |
+| `shop_order:session` | `GET /api/shop/admin/orders/:order_no/session`、`GET /api/shop/admin/order-session-access` | 读取已付款 OpenAI 订单提交的 ChatGPT Session JSON |
 | `shop_order:write` | `POST /api/shop/admin/orders/:order_no` | 执行 `review`、`start`、`deliver` 操作 |
 
-这些接口校验当前管理员角色及令牌所选权限。订单的买家 Session、查单邮箱和交付正文由管理员登录会话读取。
+这些接口校验当前管理员角色及令牌所选权限。订单的买家 Session 需要额外的 `shop_order:session` 权限；查单邮箱和交付正文由管理员登录会话读取，订单列表和详情接口不会向令牌返回这些字段。
 例如，使用带 `shop_product:read` 权限的 `SHOP_PAT` 列出商品。
 
 ```bash

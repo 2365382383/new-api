@@ -44,6 +44,8 @@ func shopError(c *gin.Context, err error) {
 		common.ApiErrorT(c, "Enter a valid email address")
 	case errors.Is(err, model.ErrShopSession):
 		common.ApiErrorT(c, "Invalid ChatGPT Session format")
+	case errors.Is(err, model.ErrShopSessionUnavailable):
+		common.ApiErrorT(c, "This order does not have an available ChatGPT Session")
 	case errors.Is(err, model.ErrShopDeliveryNote):
 		common.ApiErrorT(c, "Enter delivery instructions")
 	case errors.Is(err, model.ErrShopRegion):
@@ -239,6 +241,26 @@ func ListShopAccountOrders(c *gin.Context) {
 	page.SetItems(buyerOrders)
 	page.SetTotal(int(total))
 	common.ApiSuccess(c, page)
+}
+
+// CheckShopAdminOrderSessionAccess lets automation verify the dedicated
+// shop_order:session permission before enabling session-file notifications.
+func CheckShopAdminOrderSessionAccess(c *gin.Context) {
+	common.ApiSuccess(c, gin.H{"ready": true})
+}
+
+func GetShopAdminOrderSession(c *gin.Context) {
+	number := strings.TrimSpace(c.Param("order_no"))
+	session, err := model.GetShopOrderSession(c.Request.Context(), number)
+	if err != nil {
+		shopError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{
+		"order_no":  number,
+		"file_name": number + "-session.json",
+		"session":   session,
+	})
 }
 
 type shopAdminOrder struct {

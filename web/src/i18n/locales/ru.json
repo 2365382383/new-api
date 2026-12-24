@@ -5992,6 +5992,8 @@
     "Returned: {{processed}}": "Возвращено: {{processed}}",
     "Reuse prompt": "Повторно использовать описание",
     "Reveal API key": "Показать API ключ",
+    "Read Session": "Чтение сессии",
+    "Read the ChatGPT Session JSON submitted with a paid shop order.": "Чтение JSON ChatGPT Session, отправленного с оплаченным заказом OpenAI.",
     "Reveal full keys": "Показ полных ключей",
     "Reveal key": "Показать ключ",
     "Revenue": "Доход",
