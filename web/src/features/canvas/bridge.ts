@@ -58,6 +58,29 @@ export function canvasEndpoint(
   switch (operation) {
     case 'bootstrap':
       return { path: '/bootstrap', method: 'GET' }
+    case 'models.video-capability': {
+      const { model, group } = payload
+      if (
+        typeof model !== 'string' ||
+        !model ||
+        model.length > 255 ||
+        typeof group !== 'string' ||
+        !group ||
+        group.length > 64
+      ) {
+        throw new Error('Invalid canvas content')
+      }
+      const params = new URLSearchParams({
+        model,
+        group,
+        protocol: 'openai_video',
+      })
+      return {
+        path: `/api/user/model-capabilities?${params}`,
+        method: 'GET',
+        rootPath: true,
+      }
+    }
     case 'prompts.catalog':
       return {
         path: '/prompt-catalog/data/catalog.json',
@@ -113,6 +136,7 @@ export function canvasEndpoint(
       }
     case 'assets.publish_image':
     case 'assets.publish_video':
+    case 'assets.publish_audio':
       return {
         path: `/assets/${resource(payload)}/public-url`,
         method: 'POST',

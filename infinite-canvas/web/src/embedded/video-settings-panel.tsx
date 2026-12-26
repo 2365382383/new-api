@@ -1,27 +1,56 @@
-import { useEffect } from "react";
-import { Select } from "antd";
+import { InputNumber, Select } from "antd";
 import { useTranslation } from "react-i18next";
-import type { CanvasTheme } from "../lib/canvas-theme";
-import { videoAdapterForModel, type AiConfig } from "./config";
-import { ImageSettingsTheme } from "../components/image-settings-panel";
-import { VideoSettingsPanel as OriginalSettings } from "../components/video-settings-panel";
-import "./messages";
+import { allowedVideoValue, videoRatio, videoResolution, type VideoParameter } from "./video-model";
+import { VideoSettingsPanel as DefaultSettings, type VideoSettingsPanelProps } from "../components/video-settings-panel";
 
-type Props = { config: AiConfig; onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void; theme: CanvasTheme; showTitle?: boolean; className?: string };
-export function VideoSettingsPanel(props: Props) {
-  const { t } = useTranslation();
-  const adapter = videoAdapterForModel(props.config.model || props.config.videoModel);
-  const onConfigChange = props.onConfigChange;
-  const seconds = props.config.videoSeconds;
-  const size = props.config.size;
-  useEffect(() => {
-    if (adapter !== "sora") return;
-    if (!["4", "8", "12"].includes(seconds)) onConfigChange("videoSeconds", "4");
-    if (!["1280x720", "720x1280", "1792x1024", "1024x1792"].includes(size)) onConfigChange("size", "1280x720");
-  }, [adapter, seconds, size, onConfigChange]);
-  if (adapter !== "sora") return <OriginalSettings {...props} />;
-  return <ImageSettingsTheme theme={props.theme}><div className={props.className || "w-[320px] space-y-4"}>
-    <label className="block space-y-1"><span>{t("settingsPanels.video.seconds")}</span><Select className="w-full" aria-label={t("settingsPanels.video.seconds")} value={props.config.videoSeconds} options={[4, 8, 12].map((value) => ({ value: String(value), label: value + "s" }))} onChange={(value) => props.onConfigChange("videoSeconds", value)} /></label>
-    <label className="block space-y-1"><span>{t("embedded.size")}</span><Select className="w-full" aria-label={t("embedded.size")} value={props.config.size} options={["1280x720", "720x1280", "1792x1024", "1024x1792"].map((value) => ({ value, label: value }))} onChange={(value) => props.onConfigChange("size", value)} /></label>
-  </div></ImageSettingsTheme>;
+export function VideoSettingsPanel(props: VideoSettingsPanelProps) {
+    const { config, capability, onConfigChange } = props;
+    const { t } = useTranslation();
+    if (capability?.source !== "model") return <DefaultSettings {...props} />;
+    const operation = capability.configuration?.operations.generate;
+    if (!operation) return null;
+    const fields = operation.parameters ?? {};
+    const controls = [
+        { field: "duration", setting: "videoSeconds", value: Number(config.videoSeconds), label: t("settingsPanels.video.seconds") },
+        { field: "resolution", setting: "vquality", value: videoResolution(config.vquality), label: t("settingsPanels.video.resolution") },
+        { field: "aspect_ratio", setting: "size", value: videoRatio(config.size), label: t("settingsPanels.video.ratio") },
+        { field: "generate_audio", setting: "videoGenerateAudio", value: config.videoGenerateAudio !== "false", label: t("settingsPanels.video.generateAudio") },
+        { field: "watermark", setting: "videoWatermark", value: config.videoWatermark === "true", label: t("settingsPanels.video.watermark") },
+    ] as const;
+    const canUseFrames = !!operation.inputs?.first_frame;
+    const canUseReferences = !!(operation.inputs?.reference_image || operation.inputs?.input_reference);
+    return (
+        <div className={props.className ?? "w-[320px] space-y-3"} onMouseDown={(event) => event.stopPropagation()}>
+            {props.showTitle !== false && <div className="text-lg font-semibold">{t("settingsPanels.video.title")}</div>}
+            <div className="grid grid-cols-2 gap-3">
+                {controls.map(({ field, setting, value, label }) => {
+                    const parameter: VideoParameter | undefined = fields[field];
+                    if (!parameter) return null;
+                    const selected = allowedVideoValue(parameter, value);
+                    return <label key={field} className="block min-w-0 space-y-1">
+                        <span className="text-sm">{label}</span>
+                        {parameter.range ? (
+                            <InputNumber className="!w-full" aria-label={label} value={Number(selected)} min={parameter.range.min} max={parameter.range.max} step={parameter.range.step || 1} precision={0} onChange={(next) => {
+                                if (next !== null) onConfigChange(setting, String(next));
+                            }} />
+                        ) : (
+                            <Select className="w-full" aria-label={label} value={String(selected)} options={parameter.values?.map((option) => ({
+                                value: String(option),
+                                label: typeof option === "boolean" ? t(option ? "common.yes" : "common.no", { defaultValue: String(option) }) : String(option),
+                            }))} onChange={(next) => onConfigChange(setting, next)} />
+                        )}
+                    </label>;
+                })}
+                {canUseFrames && canUseReferences && (
+                    <label className="block min-w-0 space-y-1">
+                        <span className="text-sm">{t("settingsPanels.video.mode")}</span>
+                        <Select className="w-full" aria-label={t("settingsPanels.video.mode")} value={config.videoMode === "reference" ? "reference" : "frames"} options={[
+                            { value: "frames", label: t("settingsPanels.video.modes.frames") },
+                            { value: "reference", label: t("settingsPanels.video.modes.reference") },
+                        ]} onChange={(mode) => onConfigChange("videoMode", mode)} />
+                    </label>
+                )}
+            </div>
+        </div>
+    );
 }

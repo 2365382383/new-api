@@ -1,102 +1,103 @@
 import { dataUrlToFile } from "../lib/image-utils";
-import { computeVideoSize, inferVideoRatio } from "../lib/media-size";
+import { getMediaBlob } from "../services/file-storage";
 import { imageToDataUrl } from "../services/image-storage";
-import { videoAdapterForModel, type AiConfig } from "./config";
+import type { AiConfig } from "./config";
 import type { ReferenceImage } from "../types/image";
-import type { ReferenceVideo } from "../types/media";
+import type { ReferenceAudio, ReferenceVideo } from "../types/media";
 import i18n from "./messages";
 import { canvasData } from "./bridge";
+import { allowedVideoValue, videoRatio, videoResolution, type VideoInputRule, type VideoModelCapability } from "./video-model";
 
-async function publicReferenceURL(image: ReferenceImage, signal?: AbortSignal): Promise<string> {
-    const url = typeof image.url === "string" ? image.url.trim() : "";
-    if (/^https?:\/\//i.test(url)) return url;
-    const storageKey = typeof image.storageKey === "string" ? image.storageKey.trim() : "";
-    if (!storageKey) throw new Error(i18n.t("embedded.videoPublicReferenceRequired"));
-    const published = await canvasData<{ url?: unknown }>("assets.publish_image", { id: storageKey }, signal);
-    const publicURL = typeof published?.url === "string" ? published.url.trim() : "";
-    if (!/^https:\/\//i.test(publicURL)) throw new Error(i18n.t("embedded.videoPublicReferenceRequired"));
-    return publicURL;
-}
+type RequestMedia = ReferenceImage | ReferenceVideo | ReferenceAudio;
+type MediaKind = "image" | "video" | "audio";
+export type CanvasVideoOptions = {
+    signal?: AbortSignal;
+    videos?: ReferenceVideo[];
+    audios?: ReferenceAudio[];
+    capability?: VideoModelCapability;
+};
 
-async function publicVideoReferenceURL(video: ReferenceVideo, signal?: AbortSignal): Promise<string> {
-    const url = typeof video.url === "string" ? video.url.trim() : "";
-    if (/^https?:\/\//i.test(url)) return url;
-    const storageKey = typeof video.storageKey === "string" ? video.storageKey.trim() : "";
-    if (!storageKey) throw new Error(i18n.t("embedded.videoReferenceURLRequired"));
-    const published = await canvasData<{ url?: unknown }>("assets.publish_video", { id: storageKey }, signal);
-    const publicURL = typeof published?.url === "string" ? published.url.trim() : "";
-    if (!/^https:\/\//i.test(publicURL)) throw new Error(i18n.t("embedded.videoReferenceURLRequired"));
-    return publicURL;
-}
-
-export async function canvasVideoBody(config: AiConfig, selection: string, prompt: string, references: ReferenceImage[], options?: { signal?: AbortSignal; videos?: ReferenceVideo[]; audios?: unknown[] }): Promise<FormData | string> {
-    const adapter = videoAdapterForModel(selection);
-    if (adapter === "unsupported") throw new Error(i18n.t("embedded.videoUnsupported"));
-    if (options?.audios?.length) throw new Error(i18n.t("embedded.videoMediaUnsupported"));
-    if (adapter === "sora" && options?.videos?.length) throw new Error(i18n.t("embedded.videoMediaUnsupported"));
-    const videoURLs = await Promise.all((options?.videos || []).map((video) => publicVideoReferenceURL(video, options?.signal)));
-    const seconds = Number(config.videoSeconds);
-    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) throw new Error(i18n.t("apiErrors.videoTaskCreateFailed"));
-    if (adapter === "sora" && ![4, 8, 12].includes(seconds)) throw new Error(i18n.t("embedded.soraDuration"));
-    const ratio = inferVideoRatio(config.size);
-    if (adapter === "doubao") {
-        if (config.videoMode !== "reference" && references.length > 2) throw new Error(i18n.t("embedded.videoFramesLimit"));
-        const imageContent = await Promise.all(
-            references.map(async (image, index) => {
-                let role = "reference_image";
-                if (config.videoMode !== "reference") role = index === 0 ? "first_frame" : "last_frame";
-                return { type: "image_url", image_url: { url: await imageToDataUrl(image, options) }, role };
-            }),
-        );
-        const videoContent = videoURLs.map((url) => ({ type: "video_url", video_url: { url }, role: "reference_video" }));
-        let outputRatio = ratio === "auto" ? "16:9" : ratio;
-        if (references.length && config.videoMode !== "reference") outputRatio = "adaptive";
-        return JSON.stringify({
-            model: config.model,
-            prompt,
-            seconds,
-            metadata: {
-                content: [...imageContent, ...videoContent],
-                ratio: outputRatio,
-                resolution: `${(config.vquality || "720").replace(/p$/, "")}p`,
-                generate_audio: config.videoGenerateAudio !== "false",
-                watermark: config.videoWatermark === "true",
-            },
-        });
-    }
-    if (adapter === "sora") {
-        const size = /^\d+x\d+$/.test(config.size) ? config.size : computeVideoSize(config.vquality || "720", ratio === "auto" ? "16:9" : ratio);
-        const mode = config.videoMode === "reference" ? "reference" : "frames";
-        const files = await Promise.all(references.map(async (image) => dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image, options) })));
-        const form = new FormData();
-        form.set("model", config.model);
-        form.set("prompt", prompt);
-        form.set("seconds", String(seconds));
-        form.set("size", size);
-        form.set("generate_audio", String(config.videoGenerateAudio !== "false"));
-        form.set("watermark", String(config.videoWatermark === "true"));
-        form.set("mode", mode);
-        if (mode === "frames") {
-            if (files[0]) form.append("first_frame", files[0], "first.png");
-            if (files[1]) form.append("last_frame", files[1], "last.png");
-        } else {
-            files.forEach((file) => form.append("image[]", file, "ref.png"));
+async function referenceValue(item: RequestMedia, kind: MediaKind, rule?: VideoInputRule, signal?: AbortSignal): Promise<string | File> {
+    const sources = rule?.sources ?? [];
+    const inputURL = ("dataUrl" in item ? item.url || item.dataUrl : item.url || "").trim();
+    if (!sources.length || sources.includes("url")) {
+        if (/^https?:\/\//i.test(inputURL)) return inputURL;
+        if (item.storageKey) {
+            const published = await canvasData<{ url?: string }>("assets.publish_" + kind, { id: item.storageKey }, signal);
+            if (published?.url && /^https:\/\//i.test(published.url)) return published.url;
         }
+    } else if (sources.includes("data_url") && "dataUrl" in item) {
+        return imageToDataUrl(item, { signal });
+    } else if (sources.includes("file")) {
+        if ("dataUrl" in item) return dataUrlToFile({ ...item, dataUrl: await imageToDataUrl(item, { signal }) });
+        const blob = item.storageKey ? await getMediaBlob(item.storageKey) : null;
+        if (blob?.size) return new File([blob], item.name, { type: blob.type });
+    }
+    throw new Error(i18n.t("embedded.videoMediaUnavailable"));
+}
+
+export async function canvasVideoBody(config: AiConfig, prompt: string, references: ReferenceImage[], options?: CanvasVideoOptions): Promise<FormData | string> {
+    const capability = options?.capability;
+    const configured = capability?.source === "model";
+    const operation = capability?.configuration?.operations.generate;
+    if (capability?.source === "invalid" || (configured && !operation)) throw new Error(i18n.t("embedded.videoUnsupported"));
+    const inputs = operation?.inputs ?? {};
+    const parameters = operation?.parameters ?? {};
+    const payload: Record<string, string | number | boolean> = { model: config.model, prompt };
+    const selected = {
+        duration: Number(config.videoSeconds),
+        resolution: videoResolution(config.vquality || "720"),
+        aspect_ratio: videoRatio(config.size),
+        generate_audio: config.videoGenerateAudio !== "false",
+        watermark: config.videoWatermark === "true",
+    };
+    for (const field of ["duration", "resolution", "aspect_ratio", "generate_audio", "watermark"] as const) {
+        if (configured ? !!parameters[field] : field !== "generate_audio" && field !== "watermark") {
+            const value = allowedVideoValue(parameters[field], selected[field]);
+            if (field === "duration" && (typeof value !== "number" || !Number.isInteger(value) || value > 3600 || (value < 1 && value !== -1))) {
+                throw new Error(i18n.t("apiErrors.videoTaskCreateFailed"));
+            }
+            payload[field] = value;
+        }
+    }
+
+    const media: Array<{ key: string; role: string; kind: MediaKind; items: RequestMedia[]; list?: boolean }> = [
+        { key: "reference_video_urls", role: "reference_video", kind: "video", items: options?.videos || [], list: true },
+        { key: "reference_audio_urls", role: "reference_audio", kind: "audio", items: options?.audios || [], list: true },
+    ];
+    if (references.length > 0) {
+        const frames = configured && !!inputs.first_frame && (config.videoMode !== "reference" || (!inputs.reference_image && !inputs.input_reference));
+        if (frames) {
+            if (references.length > 2) throw new Error(i18n.t("embedded.videoFramesLimit"));
+            media.push(
+                { key: "first_frame_image_url", role: "first_frame", kind: "image", items: references.slice(0, 1) },
+                { key: "last_frame_image_url", role: "last_frame", kind: "image", items: references.slice(1) },
+            );
+        } else if (references.length === 1 && (!configured || inputs.input_reference)) {
+            media.push({ key: "input_reference", role: "input_reference", kind: "image", items: references });
+        } else {
+            media.push({ key: "reference_image_urls", role: "reference_image", kind: "image", items: references, list: true });
+        }
+    }
+
+    const used = media.filter((part) => part.items.length > 0);
+    for (const part of used) {
+        const rule = inputs[part.role];
+        if (configured && (!rule || part.items.length > rule.max_items)) throw new Error(i18n.t("embedded.videoMediaUnsupported"));
+    }
+    const resolved = await Promise.all(used.map(async (part) => ({
+        key: part.key,
+        list: part.list,
+        values: await Promise.all(part.items.map((item) => referenceValue(item, part.kind, inputs[part.role], options?.signal))),
+    })));
+    if (resolved.some((part) => part.values.some((value) => value instanceof File))) {
+        const form = new FormData();
+        for (const [key, value] of Object.entries(payload)) form.set(key, String(value));
+        for (const part of resolved) for (const value of part.values) form.append(part.key, value);
         return form;
     }
-    const payload: Record<string, unknown> = {
-        model: config.model,
-        prompt,
-        duration: seconds,
-        resolution: `${(config.vquality || "720").replace(/p$/, "")}p`,
-        aspect_ratio: ratio === "auto" ? "16:9" : ratio,
-    };
-    if (videoURLs.length) payload.reference_video_urls = videoURLs;
-    if (references.length === 1) payload.input_reference = await publicReferenceURL(references[0], options?.signal);
-    else if (references.length > 1) {
-        const publicURLs: string[] = [];
-        for (const image of references) publicURLs.push(await publicReferenceURL(image, options?.signal));
-        payload.reference_image_urls = publicURLs;
-    }
-    return JSON.stringify(payload);
+    return JSON.stringify({
+        ...payload,
+        ...Object.fromEntries(resolved.map((part) => [part.key, part.list ? part.values : part.values[0]])),
+    });
 }

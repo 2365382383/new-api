@@ -81,7 +81,7 @@ type canvasPublishErrors struct {
 	tooLarge      error
 }
 
-// PublishCanvasAsset publishes an owner-checked image or video asset according
+// PublishCanvasAsset publishes an owner-checked reference asset according
 // to its stored media kind.
 func PublishCanvasAsset(ctx context.Context, userID int, assetID string) (string, error) {
 	asset, err := canvasAssetForPublishing(userID, assetID)
@@ -92,7 +92,9 @@ func PublishCanvasAsset(ctx context.Context, userID int, assetID string) (string
 	case "image":
 		return publishCanvasImageAsset(ctx, asset)
 	case "video":
-		return publishCanvasVideoAsset(ctx, asset)
+		return publishCanvasMediaAsset(ctx, asset, canvasVideoContentType)
+	case "audio":
+		return publishCanvasMediaAsset(ctx, asset, canvasAudioContentType)
 	default:
 		return "", model.ErrCanvasInvalid
 	}
@@ -129,8 +131,8 @@ func publishCanvasImageAsset(ctx context.Context, asset model.CanvasAsset) (stri
 	return uploadCanvasImageToTools(ctx, file, canvasImageFilename(contentType), contentType, asset.Size)
 }
 
-func publishCanvasVideoAsset(ctx context.Context, asset model.CanvasAsset) (string, error) {
-	contentType, err := canvasVideoContentType(asset.MIME)
+func publishCanvasMediaAsset(ctx context.Context, asset model.CanvasAsset, validateType func(string) (string, error)) (string, error) {
+	contentType, err := validateType(asset.MIME)
 	if err != nil {
 		return "", model.ErrCanvasInvalid
 	}
@@ -146,7 +148,7 @@ func publishCanvasVideoAsset(ctx context.Context, asset model.CanvasAsset) (stri
 		return "", ErrCanvasVideoPublishFailed
 	}
 	defer file.Close()
-	return uploadCanvasVideoToMediaHost(ctx, file, canvasVideoFilename(contentType), contentType, asset.Size)
+	return uploadCanvasMediaToHost(ctx, file, canvasMediaFilename(contentType), contentType, asset.Size, validateType)
 }
 
 func canvasImageContentType(declared string) (string, error) {
@@ -184,11 +186,29 @@ func canvasImageFilename(contentType string) string {
 	return "canvas-reference" + extension
 }
 
-func canvasVideoFilename(contentType string) string {
+func canvasAudioContentType(declared string) (string, error) {
+	parsed, _, err := mime.ParseMediaType(strings.TrimSpace(declared))
+	if err != nil {
+		return "", err
+	}
+	switch strings.ToLower(parsed) {
+	case "audio/x-wav", "audio/wav":
+		return "audio/wav", nil
+	case "audio/mpeg", "audio/mp4":
+		return strings.ToLower(parsed), nil
+	default:
+		return "", fmt.Errorf("unsupported canvas audio type")
+	}
+}
+
+func canvasMediaFilename(contentType string) string {
 	extension := map[string]string{
 		"video/mp4":       ".mp4",
 		"video/webm":      ".webm",
 		"video/quicktime": ".mov",
+		"audio/wav":       ".wav",
+		"audio/mpeg":      ".mp3",
+		"audio/mp4":       ".m4a",
 	}[contentType]
 	return "canvas-reference" + extension
 }
@@ -201,8 +221,8 @@ func uploadCanvasImageToTools(ctx context.Context, source io.Reader, filename, c
 	})
 }
 
-func uploadCanvasVideoToMediaHost(ctx context.Context, source io.Reader, filename, contentType string, expectedSize int64) (string, error) {
-	return uploadCanvasFileToTools(ctx, source, filename, contentType, expectedSize, canvasVideoUploadURL, canvasVideoPublicURLPrefix, canvasVideoPublishMaxBytes, canvasVideoUploadTimeout, canvasVideoContentType, canvasPublishErrors{
+func uploadCanvasMediaToHost(ctx context.Context, source io.Reader, filename, contentType string, expectedSize int64, validateType func(string) (string, error)) (string, error) {
+	return uploadCanvasFileToTools(ctx, source, filename, contentType, expectedSize, canvasVideoUploadURL, canvasVideoPublicURLPrefix, canvasVideoPublishMaxBytes, canvasVideoUploadTimeout, validateType, canvasPublishErrors{
 		notConfigured: ErrCanvasVideoPublishNotConfigured,
 		failed:        ErrCanvasVideoPublishFailed,
 		tooLarge:      ErrCanvasVideoPublishTooLarge,

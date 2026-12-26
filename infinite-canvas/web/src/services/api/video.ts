@@ -1,5 +1,6 @@
-import { canvasVideoBody } from "../../embedded/video-request";
+import { canvasVideoBody, type CanvasVideoOptions } from "../../embedded/video-request";
 import { canvasHeaders } from "../../embedded/config";
+import { getVideoCapability } from "../../embedded/video-model";
 import axios from "axios";
 import { nanoid } from "nanoid";
 
@@ -18,7 +19,7 @@ type VideoResponse = { id: string; status?: string; error?: { message?: string }
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
 type RequestOptions = { signal?: AbortSignal };
-type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
+type VideoMediaOptions = CanvasVideoOptions;
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
@@ -131,7 +132,9 @@ export async function storeGeneratedVideo(result: VideoGenerationResult): Promis
 }
 
 async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: string, references: ReferenceImage[], options?: VideoMediaOptions): Promise<VideoGenerationTask> {
-    const body = await canvasVideoBody(config, model, prompt, references, options);
+    const group = (config as AiConfig & { canvasGroup?: string }).canvasGroup;
+    const capability = options?.capability ?? (group ? await getVideoCapability(config.model, group, options?.signal) : undefined);
+    const body = await canvasVideoBody(config, prompt, references, { ...options, capability });
     try {
         const created = unwrapVideoResponse((await axios.post<ApiVideoResponse>(aiApiUrl(config, "/videos"), body, { headers: aiHeaders(config), signal: options?.signal })).data);
         if (!created.id) throw new Error(apiText("noVideoTaskId"));

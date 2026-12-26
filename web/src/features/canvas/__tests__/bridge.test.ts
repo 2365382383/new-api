@@ -106,9 +106,30 @@ describe('Canvas bridge operations', () => {
       path: '/assets/video%3Aone/public-url',
       method: 'POST',
     })
+    expect(
+      canvasEndpoint('assets.publish_audio', { id: 'audio:one' })
+    ).toMatchObject({
+      path: '/assets/audio%3Aone/public-url',
+      method: 'POST',
+    })
     expect(target.method).toBe('POST')
     expect(target).not.toHaveProperty('body')
     expect(target).not.toHaveProperty('Authorization')
+  })
+  it('reads video capabilities through the fixed model API for the selected group', () => {
+    const target = canvasEndpoint('models.video-capability', {
+      model: 'maker/video',
+      group: '视频&参考',
+    })
+    const url = new URL(target.path, 'https://example.test')
+    expect(url.pathname).toBe('/api/user/model-capabilities')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      model: 'maker/video',
+      group: '视频&参考',
+      protocol: 'openai_video',
+    })
+    expect(target).toMatchObject({ method: 'GET', rootPath: true })
+    expect(target).not.toHaveProperty('publicRequest')
   })
   it('maps the bundled prompt catalog to a public same-origin path', () => {
     const target = canvasEndpoint('prompts.catalog', {})

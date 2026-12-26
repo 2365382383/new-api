@@ -102,7 +102,7 @@ func TestUploadCanvasVideoToMediaHostUsesServerOnlyKeyAndMultipart(t *testing.T)
 	canvasVideoPublicURLPrefix = "https://coderapi.vip/media-upload/"
 	t.Setenv(canvasImageUploadKeyEnv, key)
 
-	url, err := uploadCanvasVideoToMediaHost(t.Context(), strings.NewReader("mp4-bytes"), "canvas-reference.mp4", "video/mp4", int64(len("mp4-bytes")))
+	url, err := uploadCanvasMediaToHost(t.Context(), strings.NewReader("mp4-bytes"), "canvas-reference.mp4", "video/mp4", int64(len("mp4-bytes")), canvasVideoContentType)
 	require.NoError(t, err)
 	require.Equal(t, "https://coderapi.vip/media-upload/v_fixture", url)
 }
@@ -113,5 +113,20 @@ func TestCanvasVideoContentTypeRejectsUnsupportedFormats(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, err := canvasVideoContentType("application/octet-stream")
+	require.Error(t, err)
+}
+
+func TestCanvasAudioContentTypeAcceptsSupportedReferenceFormats(t *testing.T) {
+	for _, sample := range []struct{ input, want, extension string }{
+		{"audio/mpeg", "audio/mpeg", ".mp3"},
+		{"audio/x-wav", "audio/wav", ".wav"},
+		{"audio/mp4", "audio/mp4", ".m4a"},
+	} {
+		contentType, err := canvasAudioContentType(sample.input)
+		require.NoError(t, err)
+		require.Equal(t, sample.want, contentType)
+		require.Equal(t, "canvas-reference"+sample.extension, canvasMediaFilename(contentType))
+	}
+	_, err := canvasAudioContentType("video/mp4")
 	require.Error(t, err)
 }

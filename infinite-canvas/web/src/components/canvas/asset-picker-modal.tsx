@@ -8,12 +8,12 @@ import { hydrateAssetMedia, useAssetStore, type Asset } from "@/stores/use-asset
 import { useVisibleImagePreview } from "@/hooks/use-visible-image-preview";
 import { AssetCatalog } from "./asset-catalog";
 
-export type InsertAssetPayload = { kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number };
+export type InsertAssetPayload = { kind: "text"; content: string; title: string } | { kind: "image"; dataUrl: string; title: string; storageKey?: string } | { kind: "video"; url: string; title: string; storageKey?: string; width?: number; height?: number; mimeType?: string; bytes?: number };
 
 export async function readAssetForInsertion(asset: Asset): Promise<InsertAssetPayload> {
     const resolved = await hydrateAssetMedia(asset);
     if (resolved.kind === "text") return { kind: "text", content: resolved.data.content, title: resolved.title };
-    if (resolved.kind === "video") return { kind: "video", url: resolved.data.url, storageKey: resolved.data.storageKey, title: resolved.title, width: resolved.data.width, height: resolved.data.height };
+    if (resolved.kind === "video") return { kind: "video", url: resolved.data.url, storageKey: resolved.data.storageKey, title: resolved.title, width: resolved.data.width, height: resolved.data.height, mimeType: resolved.data.mimeType, bytes: resolved.data.bytes };
     return { kind: "image", dataUrl: resolved.data.dataUrl, storageKey: resolved.data.storageKey, title: resolved.title };
 }
 

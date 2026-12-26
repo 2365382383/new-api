@@ -16,7 +16,6 @@ export { useConfigStore };
 type SessionConfig = AiConfig & { canvasGroup?: string };
 const channelGroups = new Map<string, string>();
 const imageCapabilities = new Map<string, ImageModelCapabilities>();
-const videoAdapters = new Map<string, string>();
 export type Bootstrap = {
   user_id: number;
   models: Array<{
@@ -24,7 +23,6 @@ export type Bootstrap = {
     group: string;
     capability: ModelCapability;
     image_capabilities?: ImageModelCapabilities;
-    video_adapter?: string;
   }>;
 };
 
@@ -46,7 +44,6 @@ async function initializeConfigOnce(): Promise<Bootstrap> {
   const config = { ...useConfigStore.getState().config };
   channelGroups.clear();
   imageCapabilities.clear();
-  videoAdapters.clear();
   const groups = [...new Set(bootstrap.models.map((item) => item.group))];
   config.channels = groups.flatMap((group) =>
     (["image", "video", "text", "audio"] as const).flatMap((capability) => {
@@ -68,7 +65,6 @@ async function initializeConfigOnce(): Promise<Bootstrap> {
           models: models.map((item) => {
             const value = id + "::" + item.name;
             if (item.image_capabilities && item.capability === "image") imageCapabilities.set(value, item.image_capabilities);
-            if (item.video_adapter) videoAdapters.set(value, item.video_adapter);
             return { name: item.name, capability };
           }),
         },
@@ -220,10 +216,6 @@ export function resolveVideoTaskRequestConfig(config: AiConfig, value: string): 
 
 export function canvasImageCapabilities(selection: string): ImageModelCapabilities | undefined {
   return imageCapabilities.get(selection);
-}
-
-export function videoAdapterForModel(value: string): string {
-  return videoAdapters.get(value) || "unsupported";
 }
 
 export function canvasHeaders(config: SessionConfig, contentType?: string): Record<string, string> {

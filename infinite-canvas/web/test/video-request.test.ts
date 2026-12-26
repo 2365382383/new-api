@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import type { VideoModelCapability } from "../src/embedded/video-model";
 
 Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -6,85 +7,71 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 
 const publishAsset = mock(async (operation: string) => ({
-    url: operation === "assets.publish_video" ? "https://coderapi.vip/media-upload/reference" : "https://coderapi.vip/image-upload/reference",
+    url: operation === "assets.publish_image" ? "https://coderapi.vip/image-upload/reference" : "https://coderapi.vip/media-upload/reference",
 }));
 mock.module("../src/embedded/config", () => ({
-    videoAdapterForModel: (selection: string) => selection,
     canvasHeaders: () => ({}),
     canvasImageCapabilities: () => undefined,
+    withLocalProxy: (url: string) => url,
     resolveModelRequestConfig: (config: Record<string, unknown>, selection: string) => ({
         ...config,
         model: selection.split("::").at(-1),
-        canvasGroup: "image",
+        canvasGroup: "media",
     }),
 }));
 mock.module("../src/embedded/bridge", () => ({
     canvasData: publishAsset,
-    canvasRequest: async () => {
-        throw new Error("Unexpected canvas request");
-    },
+    canvasRequest: async () => { throw new Error("Unexpected canvas request"); },
 }));
 
 const { canvasVideoBody } = await import("../src/embedded/video-request");
-
+const { identifyVideoReference, referenceRules } = await import("../src/pages/video/reference-media");
+type VideoConfig = Parameters<typeof canvasVideoBody>[0];
 const config = {
-    model: "video-model",
-    videoSeconds: "8",
-    size: "16:9",
-    vquality: "720p",
-    videoMode: "reference",
-    videoGenerateAudio: "true",
-    videoWatermark: "false",
-};
+    model: "video-model", videoSeconds: "8", size: "16:9", vquality: "720p",
+    videoMode: "reference", videoGenerateAudio: "false", videoWatermark: "false",
+} as VideoConfig;
 const referenceVideo = { id: "video-1", name: "reference.mp4", type: "video/mp4", url: "blob:local/reference", storageKey: "video:reference" };
+const referenceAudio = { id: "audio-1", name: "reference.wav", type: "audio/wav", url: "blob:local/reference", storageKey: "audio:reference" };
 
-test("builds an OpenAI-compatible request with image and public video references without submitting it", async () => {
-    const body = await canvasVideoBody(
-        config,
-        "openai",
-        "Continue the scene",
-        [
-            {
-                id: "image-1",
-                name: "reference.png",
-                type: "image/png",
-                dataUrl: "data:image/png;base64,AA==",
-                storageKey: "image:reference",
-            },
-        ],
-        { videos: [referenceVideo] },
-    );
+test("recognizes MP4 uploads with an empty browser MIME type", () => {
+    expect(identifyVideoReference(new File(["clip"], "reference.MP4"))).toEqual({ kind: "video", type: "video/mp4" });
+});
 
-    expect(typeof body).toBe("string");
-    expect(JSON.parse(body as string)).toMatchObject({
+test("publishes local image, video and audio assets using the unified request", async () => {
+    const body = await canvasVideoBody(config, "Continue the scene", [{
+        id: "image-1", name: "reference.png", type: "image/png", dataUrl: "blob:local/image", storageKey: "image:reference",
+    }], { videos: [referenceVideo], audios: [referenceAudio] });
+
+    expect(JSON.parse(body as string)).toEqual({
+        model: "video-model", prompt: "Continue the scene", duration: 8, resolution: "720p", aspect_ratio: "16:9",
         input_reference: "https://coderapi.vip/image-upload/reference",
         reference_video_urls: ["https://coderapi.vip/media-upload/reference"],
+        reference_audio_urls: ["https://coderapi.vip/media-upload/reference"],
     });
-    expect(publishAsset).toHaveBeenCalledWith("assets.publish_image", { id: "image:reference" }, undefined);
     expect(publishAsset).toHaveBeenCalledWith("assets.publish_video", { id: "video:reference" }, undefined);
+    expect(publishAsset).toHaveBeenCalledWith("assets.publish_audio", { id: "audio:reference" }, undefined);
 });
 
-test("builds native Doubao content for a public reference video", async () => {
-    const body = await canvasVideoBody(config, "doubao", "Continue the scene", [], {
-        videos: [{ ...referenceVideo, url: "https://media.example/reference.mp4", storageKey: undefined }],
+test("checks the configured input role before publishing and uses declared parameter values", async () => {
+    const capability: VideoModelCapability = { source: "model", configuration: { operations: { generate: {
+        inputs: { reference_video: { max_items: 1, sources: ["url"] } },
+        parameters: { resolution: { values: ["1080p"] }, generate_audio: { values: [false] } },
+    } } } };
+    const options = { capability };
+    expect(referenceRules(options.capability, "reference").audio).toEqual([]);
+    const body = await canvasVideoBody(config, "Continue the scene", [], { ...options, videos: [referenceVideo] });
+    expect(JSON.parse(body as string)).toEqual({
+        model: "video-model", prompt: "Continue the scene", resolution: "1080p", generate_audio: false,
+        reference_video_urls: ["https://coderapi.vip/media-upload/reference"],
     });
-
-    expect(typeof body).toBe("string");
-    expect(JSON.parse(body as string)).toMatchObject({
-        metadata: {
-            content: [{ type: "video_url", video_url: { url: "https://media.example/reference.mp4" }, role: "reference_video" }],
-        },
-    });
+    const calls = publishAsset.mock.calls.length;
+    await expect(canvasVideoBody(config, "Continue the scene", [], { ...options, audios: [referenceAudio] })).rejects.toThrow();
+    expect(publishAsset.mock.calls).toHaveLength(calls);
 });
 
-test("rejects local-only video assets before creating a task", async () => {
-    await expect(
-        canvasVideoBody(config, "openai", "Continue the scene", [], {
-            videos: [{ ...referenceVideo, storageKey: undefined }],
-        }),
-    ).rejects.toThrow();
-});
-
-test("keeps Sora's video reference limitation explicit", async () => {
-    await expect(canvasVideoBody(config, "sora", "Continue the scene", [], { videos: [referenceVideo] })).rejects.toThrow();
+test("rejects media without a usable URL or stored asset before a task is started", async () => {
+    await expect(canvasVideoBody(config, "Continue the scene", [], {
+        videos: [{ ...referenceVideo, storageKey: undefined }],
+    })).rejects.toThrow();
 });

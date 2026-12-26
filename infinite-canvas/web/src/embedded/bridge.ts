@@ -22,6 +22,7 @@ let canvasTheme: ThemeName = "light";
 const themeListeners = new Set<(theme: ThemeName) => void>();
 const pending = new Map<string, Pending>();
 export const ready = new Promise<void>((resolve) => {
+  if (typeof window === "undefined") return;
   window.addEventListener("message", function initialize(event: MessageEvent) {
     if (
       event.source !== window.parent ||
