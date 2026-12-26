@@ -42,7 +42,7 @@ func setupRelayChannelDB(t *testing.T) *gorm.DB {
 	sqlDB, err := database.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, database.AutoMigrate(&model.Channel{}))
+	require.NoError(t, database.AutoMigrate(&model.Channel{}, &model.Model{}))
 	model.DB = database
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.MemoryCacheEnabled = false
@@ -237,6 +237,9 @@ func pinMappingOrderPlugin(t *testing.T, c *gin.Context, source string) {
 
 func newTaskSubmitContext(t *testing.T, originalModel, mapping string) (*gin.Context, *relaycommon.RelayInfo) {
 	t.Helper()
+	if model.DB == nil {
+		setupRelayChannelDB(t)
+	}
 	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
@@ -249,6 +252,36 @@ func newTaskSubmitContext(t *testing.T, originalModel, mapping string) (*gin.Con
 	}
 	c.Set("task_request", map[string]any{"prompt": "p"})
 	return c, &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+}
+
+func TestRelayTaskSubmitValidatesVideoCapabilityOfPublicModel(t *testing.T) {
+	const publicModel = "public-video"
+	const video = `{"video":{"operations":{"generate":{"inputs":{"first_frame":{"max_items":1},"reference_video":{"max_items":1}},"parameters":{"duration":{"values":[8]},"generate_audio":{"values":[false]}},"rules":[{"when_inputs":["first_frame"],"forbid_inputs":["reference_video"]}]}}}}`
+	for _, test := range []struct {
+		name, body, message string
+	}{
+		{"supported parameters", `{"duration":8,"generate_audio":false}`, ""},
+		{"duration outside declaration", `{"duration":6}`, "unsupported value for duration"},
+		{"unsupported media combination", `{"first_frame_image_url":"https://media.example/first.png","reference_video_urls":["https://media.example/ref.mp4"]}`, "does not allow reference_video"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, info := newTaskSubmitContext(t, publicModel, `{"public-video":"declared-model"}`)
+			require.NoError(t, model.DB.Create(&model.Model{ModelName: publicModel, Capabilities: video}).Error)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(test.body))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			pinMappingOrderPlugin(t, ctx, mappingOrderSubmitPlugin)
+			info.OriginModelName = publicModel
+			_, taskErr := RelayTaskSubmit(ctx, info)
+			require.NotNil(t, taskErr)
+			if test.message == "" {
+				assert.Equal(t, "model_price_error", taskErr.Code)
+			} else {
+				assert.Equal(t, "video_capability_validation_failed", taskErr.Code)
+				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+				assert.Contains(t, taskErr.Error.Error(), test.message)
+			}
+		})
+	}
 }
 
 func TestRelayTaskSubmitMapsBeforeValidateWhenOriginSet(t *testing.T) {

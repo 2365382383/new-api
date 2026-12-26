@@ -497,6 +497,27 @@ export function parseTaskResult() { return {}; }
 			}
 			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
 
+			t.Run("capability_modules_save_independently", func(t *testing.T) {
+				const image = `{"image":{"size_mode":"none","max_images":1}}`
+				const video = `{"operations":{"generate":{"parameters":{"duration":{"values":[8]}},"output_formats":["mp4"]}}}`
+				metadata := model.Model{ModelName: "image-and-video", Capabilities: image, Status: 1}
+				require.NoError(t, metadata.Insert())
+				payload := gin.H{"id": metadata.Id, "model_name": metadata.ModelName, "status": 1, "capabilities_base": image, "capabilities_patch": gin.H{"video": common.RawMessage(video)}}
+				response := modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", payload, nil)
+				require.Contains(t, response.Body.String(), `"success":true`)
+				var saved model.Model
+				require.NoError(t, db.First(&saved, metadata.Id).Error)
+				assert.Contains(t, saved.Capabilities, `"image"`)
+				assert.Contains(t, saved.Capabilities, `"video"`)
+				stale := modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", payload, nil)
+				assert.Equal(t, http.StatusConflict, stale.Code)
+				reset := modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", gin.H{"id": metadata.Id, "model_name": metadata.ModelName, "status": 1, "capabilities": ""}, nil)
+				require.Contains(t, reset.Body.String(), `"success":true`)
+				require.NoError(t, db.First(&saved, metadata.Id).Error)
+				assert.NotContains(t, saved.Capabilities, `"image"`)
+				assert.Contains(t, saved.Capabilities, `"video"`)
+			})
+
 			t.Run("square_states_follow_catalog_policy", func(t *testing.T) {
 				records := []model.Model{
 					{ModelName: "square-visible", Status: 1},

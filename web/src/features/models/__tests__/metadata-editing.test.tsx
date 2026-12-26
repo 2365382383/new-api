@@ -76,6 +76,52 @@ function renderModelActions(currentModel: Model = model, role = 100) {
 }
 
 describe('model pricing entry', () => {
+  it('saves the video template without replacing the image configuration', async () => {
+    const capabilities = '{"image":{"size_mode":"none","max_images":1}}'
+    const current = { ...model, capabilities }
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+      data: {
+        success: true,
+        data: url === '/api/models/7' ? current : { items: [] },
+      },
+    }))
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const client = renderModelActions(current)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await screen.findByDisplayValue('Original')
+    await user.click(
+      screen.getByRole('tab', { name: 'Capabilities and parameters' })
+    )
+    await user.click(screen.getByRole('tab', { name: 'Video generation' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Load video template' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Save capabilities' }))
+    await waitFor(() => expect(put).toHaveBeenCalled())
+    expect(put.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        capabilities_base: capabilities,
+        capabilities_patch: {
+          video: expect.objectContaining({
+            operations: expect.objectContaining({
+              generate: expect.objectContaining({
+                parameters: expect.objectContaining({
+                  duration: expect.objectContaining({ values: [8] }),
+                }),
+              }),
+            }),
+          }),
+        },
+      })
+    )
+    client.clear()
+    get.mockRestore()
+    put.mockRestore()
+  })
+
   it('saves pricing and opens connections for a channel model without creating metadata', async () => {
     const channelModel = { ...model, id: 0, model_name: 'channel-only' }
     let storedPrice = 1.5

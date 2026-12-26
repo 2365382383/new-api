@@ -137,6 +137,39 @@ func TestGetUserModelsWithEndpointTypesReturnsModelOptions(t *testing.T) {
 	require.Contains(t, payload.Data[0].SupportedEndpointTypes, "image-generation")
 }
 
+func TestGetUserModelCapabilitiesReturnsOnlyModelsInTheSelectedGroup(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.Create(&model.User{Id: 302, Username: "capability-user", Group: "default", Status: common.UserStatusEnabled}).Error)
+	require.NoError(t, db.Create(&model.Channel{Id: 1, Status: common.ChannelStatusEnabled}).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "default", Model: "configured-video", ChannelId: 1, Enabled: true},
+		{Group: "default", Model: "default-video", ChannelId: 1, Enabled: true},
+		{Group: "other", Model: "private-video", ChannelId: 1, Enabled: true},
+	}).Error)
+	require.NoError(t, db.Create(&model.Model{ModelName: "configured-video", Capabilities: `{"video":{"operations":{"generate":{"parameters":{"duration":{"values":[8]}}}}}}`}).Error)
+	for _, test := range []struct {
+		name, source string
+		status       int
+	}{
+		{"configured-video", "model", http.StatusOK},
+		{"default-video", "default", http.StatusOK},
+		{"private-video", "", http.StatusNotFound},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(recorder)
+			ctx.Request = httptest.NewRequest(http.MethodGet, "/api/user/model-capabilities?model="+test.name+"&group=default&protocol=openai_video", nil)
+			ctx.Set("id", 302)
+			GetUserModelCapabilities(ctx)
+			require.Equal(t, test.status, recorder.Code)
+			if test.source != "" {
+				require.Contains(t, recorder.Body.String(), `"source":"`+test.source+`"`)
+				require.Contains(t, recorder.Body.String(), `"request_format":"unified"`)
+			}
+		})
+	}
+}
+
 func TestGetUserImageModelsReturnsConfiguredImageGroups(t *testing.T) {
 	previousTypes, previousAssignments := ratio_setting.GroupTypeOptions2JSONString()
 	t.Cleanup(func() {

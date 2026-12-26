@@ -202,7 +202,11 @@ export function ModelMutateDrawer(props: {
       return response
     },
     onSuccess: async (response) => {
-      form.reset(form.getValues())
+      form.reset(
+        response.data
+          ? transformModelToFormDefaults(response.data)
+          : form.getValues()
+      )
       if (response.data?.id) {
         if (!currentRow?.id) {
           setCreatedModel({ source: props.currentRow, model: response.data })

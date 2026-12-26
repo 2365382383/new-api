@@ -21,35 +21,62 @@ For commercial licensing, please contact support@quantumnous.com
 // the backend channel-protocol implementations.
 export const IMAGE_CAPABILITY_TEMPLATE = JSON.stringify(
   {
-    image: {
-      size_mode: 'aspect_ratio_resolution',
-      sizes: [],
-      aspect_ratios: [
-        'auto',
-        '1:1',
-        '2:3',
-        '3:2',
-        '3:4',
-        '4:3',
-        '4:5',
-        '5:4',
-        '9:16',
-        '16:9',
-        '21:9',
-      ],
-      resolutions: ['1K', '2K', '4K'],
-      qualities: ['auto', 'low', 'medium', 'high'],
-      output_formats: ['png', 'jpeg', 'webp'],
-      default_aspect_ratio: '1:1',
-      default_resolution: '1K',
-      default_quality: 'auto',
-      default_output_format: 'png',
-      supports_editing: true,
-      supports_moderation: true,
-      supports_output_compression: true,
-      max_images: 10,
+    size_mode: 'aspect_ratio_resolution',
+    sizes: [],
+    aspect_ratios: [
+      'auto',
+      '1:1',
+      '2:3',
+      '3:2',
+      '3:4',
+      '4:3',
+      '4:5',
+      '5:4',
+      '9:16',
+      '16:9',
+      '21:9',
+    ],
+    resolutions: ['1K', '2K', '4K'],
+    qualities: ['auto', 'low', 'medium', 'high'],
+    output_formats: ['png', 'jpeg', 'webp'],
+    default_aspect_ratio: '1:1',
+    default_resolution: '1K',
+    default_quality: 'auto',
+    default_output_format: 'png',
+    supports_editing: true,
+    supports_moderation: true,
+    supports_output_compression: true,
+    max_images: 10,
+  },
+  null,
+  2
+)
+
+export const VIDEO_CAPABILITY_TEMPLATE = JSON.stringify(
+  {
+    operations: {
+      generate: {
+        prompt_required: true,
+        parameters: {
+          duration: { required: true, values: [8] },
+          resolution: { required: true, values: ['720p'] },
+          aspect_ratio: { values: ['16:9', '9:16'] },
+        },
+      },
     },
   },
   null,
   2
 )
+
+export const capabilityModules = ['image', 'video'] as const
+export type CapabilityModule = (typeof capabilityModules)[number]
+
+export function capabilityModuleText(raw: string, module: CapabilityModule) {
+  try {
+    const value = JSON.parse(raw)[module]
+    return value === undefined ? '' : JSON.stringify(value, null, 2)
+  } catch {
+    return ''
+  }
+}

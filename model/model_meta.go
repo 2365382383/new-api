@@ -260,10 +260,23 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 }
 
 func (mi *Model) Update() error {
+	return mi.UpdateWithCapabilities(ModelCapabilitiesUpdate{Document: &mi.Capabilities})
+}
+
+func (mi *Model) UpdateWithCapabilities(change ModelCapabilitiesUpdate) error {
 	return metadataTransaction(func(tx *gorm.DB) error {
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
+		var previous Model
+		if err := tx.Select("capabilities").First(&previous, mi.Id).Error; err != nil {
+			return err
+		}
+		capabilities, err := change.merge(previous.Capabilities)
+		if err != nil {
+			return err
+		}
+		mi.Capabilities = capabilities
 		mi.UpdatedTime = common.GetTimestamp()
 		return tx.Model(&Model{}).Where("id = ?", mi.Id).
 			Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "capabilities", "status", "sync_official", "name_rule", "updated_time").Updates(mi).Error

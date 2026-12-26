@@ -9,8 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/pkg/imagecapability"
 )
 
-const maxModelCapabilitiesBytes = 64 * 1024
-
 var imageCapabilityFields = map[string]struct{}{
 	"size_mode": {}, "sizes": {}, "aspect_ratios": {}, "resolutions": {},
 	"qualities": {}, "output_formats": {}, "default_size": {},
@@ -19,43 +17,9 @@ var imageCapabilityFields = map[string]struct{}{
 	"supports_output_compression": {}, "max_images": {},
 }
 
-type modelCapabilities struct {
-	Image *imagecapability.Capability `json:"image,omitempty"`
-}
-
-// ValidateModelCapabilities validates the persisted, provider-neutral model
-// configuration. An empty value or an object without image keeps the existing
-// channel-protocol defaults.
-func ValidateModelCapabilities(raw string) error {
-	_, err := parseModelImageCapability(raw)
-	return err
-}
-
-func parseModelImageCapability(raw string) (*imagecapability.Capability, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil, nil
-	}
-	if len(raw) > maxModelCapabilitiesBytes {
-		return nil, errors.New("model capabilities must not exceed 64 KiB")
-	}
-	var object map[string]any
-	if err := common.UnmarshalJsonStr(raw, &object); err != nil {
-		return nil, fmt.Errorf("invalid model capabilities: %w", err)
-	}
-	if object == nil {
-		return nil, errors.New("model capabilities must be a JSON object")
-	}
-	for key := range object {
-		if key != "image" {
-			return nil, fmt.Errorf("unsupported model capability type %q", key)
-		}
-	}
-	if _, exists := object["image"]; !exists {
-		return nil, nil
-	}
-	imageObject, ok := object["image"].(map[string]any)
-	if !ok {
+func parseConfiguredImageCapability(raw common.RawMessage) (*imagecapability.Capability, error) {
+	var imageObject map[string]any
+	if err := common.Unmarshal(raw, &imageObject); err != nil || imageObject == nil {
 		return nil, errors.New("image capabilities must be a JSON object")
 	}
 	for key := range imageObject {
@@ -63,17 +27,14 @@ func parseModelImageCapability(raw string) (*imagecapability.Capability, error) 
 			return nil, fmt.Errorf("unsupported image capability field %q", key)
 		}
 	}
-	var configured modelCapabilities
-	if err := common.UnmarshalJsonStr(raw, &configured); err != nil {
+	var configured imagecapability.Capability
+	if err := common.Unmarshal(raw, &configured); err != nil {
 		return nil, fmt.Errorf("invalid image capabilities: %w", err)
 	}
-	if configured.Image == nil {
-		return nil, errors.New("image capabilities must be a JSON object")
-	}
-	if err := validateConfiguredImageCapability(*configured.Image); err != nil {
+	if err := validateConfiguredImageCapability(configured); err != nil {
 		return nil, err
 	}
-	return configured.Image, nil
+	return &configured, nil
 }
 
 func validateConfiguredImageCapability(capability imagecapability.Capability) error {
@@ -164,7 +125,7 @@ func ImageCapabilityForModel(metadata *Model, channelType int) (imagecapability.
 	if metadata == nil {
 		return protocol, nil
 	}
-	configured, err := parseModelImageCapability(metadata.Capabilities)
+	configured, err := metadata.ConfiguredImageCapability()
 	if err != nil {
 		return imagecapability.Capability{}, fmt.Errorf("model %s: %w", metadata.ModelName, err)
 	}

@@ -215,6 +215,7 @@ func TestAccessTokenRulesPreserveCustomFeatures(t *testing.T) {
 		key, kind, scope string
 	}{
 		{"GET /api/user/image-models", "scope", "profile:read"},
+		{"GET /api/user/model-capabilities", "scope", "profile:read"},
 		{"PUT /api/option/group-types", "scope", "option:write"},
 		{"POST /api/option/group-access/rename", "scope", "option:write"},
 		{"GET /api/option/payment/amount-discount-groups", "scope", "option:read"},

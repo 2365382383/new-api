@@ -19,6 +19,7 @@ func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.StatsMiddleware())
 	// https://platform.openai.com/docs/api-reference/introduction
 	modelsRouter := router.Group("/v1/models")
+	router.GET("/v1/model-capabilities", middleware.RouteTag("relay"), middleware.TokenAuth(), controller.GetRelayModelCapabilities)
 	modelsRouter.Use(middleware.RouteTag("relay"))
 	modelsRouter.Use(middleware.TokenAuth())
 	{

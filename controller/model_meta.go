@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -140,11 +141,17 @@ func CreateModelMeta(c *gin.Context) {
 func UpdateModelMeta(c *gin.Context) {
 	statusOnly := c.Query("status_only") == "true"
 
-	var m model.Model
-	if err := c.ShouldBindJSON(&m); err != nil {
+	var request struct {
+		model.Model
+		Capabilities      *string                      `json:"capabilities"`
+		CapabilitiesPatch map[string]common.RawMessage `json:"capabilities_patch"`
+		CapabilitiesBase  *string                      `json:"capabilities_base"`
+	}
+	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	m := request.Model
 	if m.Id == 0 {
 		common.ApiErrorT(c, "Missing model ID")
 		return
@@ -179,7 +186,15 @@ func UpdateModelMeta(c *gin.Context) {
 			return
 		}
 
-		if err := m.Update(); err != nil {
+		if err := m.UpdateWithCapabilities(model.ModelCapabilitiesUpdate{
+			Document: request.Capabilities,
+			Modules:  request.CapabilitiesPatch,
+			Base:     request.CapabilitiesBase,
+		}); err != nil {
+			if errors.Is(err, model.ErrModelCapabilitiesConflict) {
+				common.ApiErrorStatus(c, http.StatusConflict, err)
+				return
+			}
 			common.ApiError(c, err)
 			return
 		}

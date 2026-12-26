@@ -71,6 +71,123 @@
     }
   ],
   "paths": {
+    "/v1/model-capabilities": {
+      "get": {
+        "summary": "查询模型能力",
+        "operationId": "getModelCapabilities",
+        "description": "读取当前令牌可用模型的能力声明。未配置视频能力时返回统一视频请求格式，由实际适配器校验。",
+        "tags": [
+          "获取模型列表"
+        ],
+        "parameters": [
+          {
+            "name": "model",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "description": "如提供，须等于令牌的有效分组",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "openai_image",
+                "openai_video"
+              ]
+            }
+          }
+        ],
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "模型能力",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "model",
+                    "group",
+                    "capabilities"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "integer",
+                      "enum": [
+                        1
+                      ]
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "group": {
+                      "type": "string"
+                    },
+                    "capabilities": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "object",
+                        "required": [
+                          "source"
+                        ],
+                        "properties": {
+                          "source": {
+                            "type": "string",
+                            "enum": [
+                              "model",
+                              "default",
+                              "invalid"
+                            ]
+                          },
+                          "configuration": {
+                            "type": "object",
+                            "description": "由能力类型定义的模型声明"
+                          },
+                          "request_format": {
+                            "type": "string",
+                            "enum": [
+                              "unified"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "模型或协议参数无效"
+          },
+          "401": {
+            "description": "令牌无效"
+          },
+          "404": {
+            "description": "模型不存在或不在令牌可用范围"
+          },
+          "503": {
+            "description": "模型能力暂不可用"
+          }
+        }
+      }
+    },
     "/v1/models": {
       "get": {
         "summary": "获取模型列表",

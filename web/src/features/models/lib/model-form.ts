@@ -19,6 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { z } from 'zod'
 
 import type { Model } from '../types'
+import {
+  capabilityModules,
+  capabilityModuleText,
+  type CapabilityModule,
+} from './model-capabilities'
 import { parseModelTags as parseTagsFromUtils } from './model-utils'
 
 // ============================================================================
@@ -36,10 +41,15 @@ export const modelFormSchema = z.object({
   tags: z.array(z.string()).default([]),
   vendor_id: z.number(),
   endpoints: z.string().default(''),
-  capabilities: z
+  capabilities: z.string().default(''),
+  image_capability: z
     .string()
     .default('')
-    .refine(validateJSON, 'Capabilities must be valid JSON'),
+    .refine(validateCapabilityModule, 'Capabilities must be valid JSON'),
+  video_capability: z
+    .string()
+    .default('')
+    .refine(validateCapabilityModule, 'Capabilities must be valid JSON'),
   context_length: z.number().optional(),
   max_output_tokens: z.number().optional(),
   knowledge_cutoff: z.string().default(''),
@@ -64,6 +74,8 @@ export const MODEL_FORM_DEFAULT_VALUES: ModelFormValues = {
   vendor_id: 0,
   endpoints: '',
   capabilities: '',
+  image_capability: '',
+  video_capability: '',
   knowledge_cutoff: '',
   release_date: '',
   parameter_count: '',
@@ -110,6 +122,8 @@ export function transformModelToFormDefaults(model: Model): ModelFormValues {
     vendor_id: model.vendor_id ?? 0,
     endpoints: model.endpoints || '',
     capabilities: model.capabilities || '',
+    image_capability: capabilityModuleText(model.capabilities || '', 'image'),
+    video_capability: capabilityModuleText(model.capabilities || '', 'video'),
     context_length: model.context_length || undefined,
     max_output_tokens: model.max_output_tokens || undefined,
     knowledge_cutoff: model.knowledge_cutoff || '',
@@ -130,7 +144,18 @@ export function transformModelToFormDefaults(model: Model): ModelFormValues {
  */
 export function transformFormDataToModelPayload(
   formData: ModelFormValues
-): Partial<Model> {
+): Partial<Model> & {
+  capabilities_patch?: Partial<Record<CapabilityModule, unknown>>
+  capabilities_base?: string
+} {
+  const patch: Partial<Record<CapabilityModule, unknown>> = {}
+  for (const module of capabilityModules) {
+    const draft = formData[`${module}_capability`].trim()
+    if (draft !== capabilityModuleText(formData.capabilities, module)) {
+      patch[module] = draft ? JSON.parse(draft) : null
+    }
+  }
+  const hasPatch = Object.keys(patch).length > 0
   return {
     id: formData.id,
     model_name: formData.model_name,
@@ -139,7 +164,12 @@ export function transformFormDataToModelPayload(
     tags: formatTagsArray(formData.tags),
     vendor_id: formData.vendor_id,
     endpoints: formData.endpoints || '',
-    capabilities: formData.capabilities || '',
+    ...(formData.id
+      ? hasPatch && {
+          capabilities_patch: patch,
+          capabilities_base: formData.capabilities,
+        }
+      : { capabilities: hasPatch ? JSON.stringify(patch) : '' }),
     context_length: formData.context_length || 0,
     max_output_tokens: formData.max_output_tokens || 0,
     knowledge_cutoff: formData.knowledge_cutoff || '',
@@ -175,6 +205,18 @@ export function validateJSON(value: string): boolean {
   try {
     JSON.parse(value)
     return true
+  } catch {
+    return false
+  }
+}
+
+function validateCapabilityModule(value: string): boolean {
+  if (!value.trim()) return true
+  try {
+    const module: unknown = JSON.parse(value)
+    return (
+      typeof module === 'object' && module !== null && !Array.isArray(module)
+    )
   } catch {
     return false
   }

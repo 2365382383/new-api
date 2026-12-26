@@ -1,5 +1,8 @@
 package constant
 
+// MaxTaskDurationSeconds bounds video duration before it reaches task billing.
+const MaxTaskDurationSeconds = 3600
+
 type TaskPlatform string
 
 const (

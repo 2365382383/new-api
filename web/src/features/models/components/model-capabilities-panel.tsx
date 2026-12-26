@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import type { UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import type { z } from 'zod'
@@ -38,8 +39,13 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { SheetFooter } from '@/components/ui/sheet'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import { IMAGE_CAPABILITY_TEMPLATE } from '../lib/model-capabilities'
+import {
+  IMAGE_CAPABILITY_TEMPLATE,
+  VIDEO_CAPABILITY_TEMPLATE,
+  type CapabilityModule,
+} from '../lib/model-capabilities'
 import type { modelFormSchema, ModelFormValues } from '../lib/model-form'
 
 export type ModelCapabilitiesForm = UseFormReturn<
@@ -55,18 +61,31 @@ export function ModelCapabilitiesPanel(props: {
   onClose: () => void
 }) {
   const { t } = useTranslation()
-  const capabilities = props.form.watch('capabilities')
+  const [module, setModule] = useState<CapabilityModule>('image')
+  const fieldName = `${module}_capability` as const
+  const capabilities = props.form.watch(fieldName)
 
   return (
     <Form {...props.form}>
       <form
         id='model-capabilities-form'
         className={sideDrawerFormClassName()}
-        onSubmit={props.form.handleSubmit(props.onSave)}
+        onSubmit={props.form.handleSubmit(props.onSave, (errors) => {
+          if (errors.image_capability) setModule('image')
+          else if (errors.video_capability) setModule('video')
+        })}
       >
         <SideDrawerSection>
           <div className='flex flex-wrap items-center justify-between gap-2'>
-            <h3 className='text-sm font-semibold'>{t('Image generation')}</h3>
+            <Tabs
+              value={module}
+              onValueChange={(value) => setModule(value as CapabilityModule)}
+            >
+              <TabsList>
+                <TabsTrigger value='image'>{t('Image generation')}</TabsTrigger>
+                <TabsTrigger value='video'>{t('Video generation')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
             <div className='flex flex-wrap gap-2'>
               <Button
                 type='button'
@@ -74,13 +93,17 @@ export function ModelCapabilitiesPanel(props: {
                 size='sm'
                 onClick={() =>
                   props.form.setValue(
-                    'capabilities',
-                    IMAGE_CAPABILITY_TEMPLATE,
+                    fieldName,
+                    module === 'image'
+                      ? IMAGE_CAPABILITY_TEMPLATE
+                      : VIDEO_CAPABILITY_TEMPLATE,
                     { shouldDirty: true, shouldValidate: true }
                   )
                 }
               >
-                {t('Load image template')}
+                {module === 'image'
+                  ? t('Load image template')
+                  : t('Load video template')}
               </Button>
               <Button
                 type='button'
@@ -88,26 +111,33 @@ export function ModelCapabilitiesPanel(props: {
                 size='sm'
                 disabled={!capabilities}
                 onClick={() =>
-                  props.form.setValue('capabilities', '', {
+                  props.form.setValue(fieldName, '', {
                     shouldDirty: true,
                     shouldValidate: true,
                   })
                 }
               >
-                {t('Use protocol defaults')}
+                {module === 'image'
+                  ? t('Use protocol defaults')
+                  : t('Use the unified video request')}
               </Button>
             </div>
           </div>
           <Alert>
             <AlertDescription>
-              {t(
-                'Leave empty to use the current channel protocol defaults. Custom image capabilities control Playground, infinite canvas, and model API examples; they do not restrict external client requests.'
-              )}
+              {module === 'image'
+                ? t(
+                    'Leave empty to use the current channel protocol defaults. Custom image capabilities control Playground, infinite canvas, and model API examples; they do not restrict external client requests.'
+                  )
+                : t(
+                    'Configure the options this video model accepts. Leave empty to let the selected adapter validate the unified video request.'
+                  )}
             </AlertDescription>
           </Alert>
           <FormField
             control={props.form.control}
-            name='capabilities'
+            key={fieldName}
+            name={fieldName}
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('Model capability configuration')}</FormLabel>
@@ -122,9 +152,13 @@ export function ModelCapabilitiesPanel(props: {
                   />
                 </FormControl>
                 <FormDescription>
-                  {t(
-                    'Configure the image module as JSON. Every default must be included in its option list.'
-                  )}
+                  {module === 'image'
+                    ? t(
+                        'Configure the image module as JSON. Every default must be included in its option list.'
+                      )
+                    : t(
+                        'Configure video operations, input roles, parameter values and combination rules as JSON.'
+                      )}
                 </FormDescription>
                 <FormMessage />
               </FormItem>
