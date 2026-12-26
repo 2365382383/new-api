@@ -37,8 +37,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(upstreamErr)
 			return
 		}
-		if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-			upstreamErr = types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+		if upstreamErr = claudeStreamError(&claudeResponse, data); upstreamErr != nil {
 			sr.Stop(upstreamErr)
 			return
 		}

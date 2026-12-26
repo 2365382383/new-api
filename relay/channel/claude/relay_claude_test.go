@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/tokenkit"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -64,6 +65,97 @@ func TestClaudeStreamFinalUsageEstimatesOnlyUncountedUsage(t *testing.T) {
 			assert.Equal(t, tc.wantInput, canonical.PromptTokens, "settlement must bill the same input")
 			assert.Equal(t, tc.wantOutput, canonical.CompletionTokens)
 		})
+	}
+}
+
+func TestClaudeStreamReportsUpstreamErrorStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	previousTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
+
+	for _, tc := range []struct {
+		name, event, message string
+		status               int
+		wantRetry            bool
+	}{
+		{
+			name:    "invalid request",
+			event:   `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 5021377 tokens > 1000000 maximum"}}`,
+			message: "prompt is too long: 5021377 tokens > 1000000 maximum",
+			status:  http.StatusBadRequest,
+		},
+		{
+			name:      "rate limit",
+			event:     `{"type":"error","error":{"type":"rate_limit_error","message":"Concurrency limit exceeded for account, please retry later"}}`,
+			message:   "Concurrency limit exceeded for account, please retry later",
+			status:    http.StatusTooManyRequests,
+			wantRetry: true,
+		},
+		{
+			name:      "overloaded",
+			event:     `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`,
+			message:   "Overloaded",
+			status:    529,
+			wantRetry: true,
+		},
+		{
+			name:      "unknown error type",
+			event:     `{"type":"error","error":{"type":"api_error","message":"Provider could not process the request"}}`,
+			message:   "Provider could not process the request",
+			status:    http.StatusInternalServerError,
+			wantRetry: true,
+		},
+		{
+			name:      "error without a type",
+			event:     `{"type":"error","error":{"message":"Unspecified upstream failure"}}`,
+			message:   "Unspecified upstream failure",
+			status:    http.StatusInternalServerError,
+			wantRetry: true,
+		},
+		{
+			name:      "explicit status takes precedence",
+			event:     `{"type":"error","error":{"type":"invalid_request_error","status_code":413,"message":"Request body is too large"}}`,
+			message:   "Request body is too large",
+			status:    http.StatusRequestEntityTooLarge,
+			wantRetry: true,
+		},
+		{
+			name:    "invalid status falls back to the error type",
+			event:   `{"type":"error","status_code":200,"error":{"type":"invalid_request_error","status":400.5,"message":"Missing messages"}}`,
+			message: "Missing messages",
+			status:  http.StatusBadRequest,
+		},
+	} {
+		for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAIResponses} {
+			t.Run(tc.name+"/"+string(format), func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				info := &relaycommon.RelayInfo{
+					RelayFormat: format,
+					IsStream:    true,
+					DisablePing: true,
+					ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"},
+				}
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader("event: error\ndata: " + tc.event + "\n\n")),
+				}
+				handler := ClaudeStreamHandler
+				if format == types.RelayFormatOpenAIResponses {
+					handler = ClaudeResponsesStreamHandler
+				}
+				_, apiErr := handler(c, resp, info)
+
+				require.NotNil(t, apiErr)
+				assert.Equal(t, tc.status, apiErr.StatusCode)
+				assert.Equal(t, tc.message, apiErr.ToClaudeError().Message)
+				assert.Equal(t, tc.status, info.StreamStatus.OutcomeSnapshot().ErrorStatus)
+				assert.Equal(t, tc.wantRetry, service.DecideRelayRetry(c, apiErr, 1).Action == "retry")
+			})
+		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func stopReasonClaude2OpenAI(reason string) string {
@@ -103,6 +105,32 @@ func NewStream(c *gin.Context, info *relaycommon.RelayInfo) *Stream {
 	}}
 }
 
+func claudeStreamError(event *dto.ClaudeResponse, data string) *types.NewAPIError {
+	upstreamError := event.GetClaudeError()
+	if upstreamError == nil || (upstreamError.Type == "" && event.Type != "error") {
+		return nil
+	}
+
+	// An error event can carry its own status even when the stream opened with HTTP 200.
+	for _, path := range []string{"error.status_code", "error.status", "status_code", "status"} {
+		status, err := strconv.Atoi(gjson.Get(data, path).String())
+		if err == nil && status >= http.StatusBadRequest && status < 600 {
+			return types.WithClaudeError(*upstreamError, status)
+		}
+	}
+
+	status := http.StatusInternalServerError
+	switch upstreamError.Type {
+	case "invalid_request_error":
+		status = http.StatusBadRequest
+	case "rate_limit_error":
+		status = http.StatusTooManyRequests
+	case "overloaded_error":
+		status = 529 // Anthropic overload status.
+	}
+	return types.WithClaudeError(*upstreamError, status)
+}
+
 func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data string) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
@@ -110,8 +138,8 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 		common.SysLog(common.LogText("error unmarshalling stream response: %s", err.Error()))
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
-	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
-		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
+	if upstreamError := claudeStreamError(&claudeResponse, data); upstreamError != nil {
+		return upstreamError
 	}
 	if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 		info.ObserveResponseModel(claudeResponse.Message.Model)
