@@ -7,7 +7,7 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { dataUrlToFile, readFileAsDataUrl } from "@/lib/image-utils";
 import { clampVideoSeconds, computeVideoSize, inferVideoRatio } from "@/lib/media-size";
-import { getMediaBlob, resolveMediaUrl, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
+import { getMediaBlob, uploadMediaFile, type UploadedFile } from "@/services/file-storage";
 import { imageToDataUrl } from "@/services/image-storage";
 import { boolConfig, buildApiUrl, modelOptionName, resolveModelRequestConfig, resolveModelScript, resolveVideoTaskRequestConfig, withLocalProxy, type AiConfig } from "@/stores/use-config-store";
 import { runModelPlugin } from "./model-plugin";
@@ -255,9 +255,9 @@ async function fileToGeminiInline(file: File): Promise<GeminiInlineData> {
 }
 
 async function referenceMediaToFile(item: { name: string; type?: string; url?: string; storageKey?: string }, fallbackName: string, errorKey: "invalidReferenceVideo" | "invalidReferenceAudio", options?: RequestOptions) {
-    let blob = item.storageKey ? await getMediaBlob(item.storageKey) : null;
+    let blob = item.storageKey ? await getMediaBlob(item.storageKey, options?.signal) : null;
     if (!blob) {
-        const url = item.storageKey ? await resolveMediaUrl(item.storageKey, item.url || "") : item.url || "";
+        const url = item.url || "";
         if (!url) throw new Error(apiText(errorKey));
         try {
             blob = await (await fetch(url, { signal: options?.signal })).blob();

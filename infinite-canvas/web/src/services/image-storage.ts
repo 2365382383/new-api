@@ -4,6 +4,8 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { withLocalProxy } from "@/stores/use-config-store";
 import { createImageThumbnail } from "@/lib/image-thumbnail";
+import { canvasData } from "../embedded/bridge";
+import { originalAssetReads, previewAssetReads, readCanvasAsset } from "./canvas-asset-reads";
 
 export type UploadedImage = {
     url: string;
@@ -15,22 +17,14 @@ export type UploadedImage = {
 };
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "image_files" });
-const previewStore = localforage.createInstance({ name: "infinite-canvas", storeName: "image_previews" });
 const objectUrls = new Map<string, string>();
-const imageReads = new Map<string, Promise<Blob | null>>();
-const previewUrls = new Map<string, string>();
-const previewListeners = new Set<() => void>();
 const queuedPreviews = new Set<string>();
-let previewRevision = 0;
 let previewQueue: Promise<unknown> = Promise.resolve();
-const IMAGE_PREVIEW_VERSION = 1;
 const IMAGE_DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_REMOTE_LOAD_TIMEOUT_MS = 10 * 60_000;
 const IMAGE_DECODE_TIMEOUT_MS = 10_000;
 const IMAGE_RESPONSE_ERROR = "ImageResponseError";
 const IMAGE_TIMEOUT_ERROR = "ImageTimeoutError";
-
-type StoredImagePreview = { version: number; blob?: Blob };
 
 type ImageReadOptions = { signal?: AbortSignal; sourceRunId?: string };
 
@@ -60,7 +54,8 @@ async function storeImage(blob: Blob, options?: ImageReadOptions): Promise<Uploa
         await store.setItem(storageKey, blob);
         throwIfAborted(options?.signal);
         objectUrls.set(storageKey, url);
-        await storeImagePreview(storageKey, blob);
+        originalAssetReads.remember(storageKey, blob);
+        queueImagePreview(storageKey);
         return { url, storageKey, width: meta.width, height: meta.height, bytes: blob.size, mimeType: blob.type.startsWith("image/") ? blob.type : "" };
     } catch (error) {
         URL.revokeObjectURL(url);
@@ -152,95 +147,58 @@ export async function resolveImageUrl(storageKey?: string, fallback = "") {
     return url;
 }
 
-export function getImageBlob(storageKey: string) {
+export function getImageBlob(storageKey: string, signal?: AbortSignal) {
     const url = objectUrls.get(storageKey);
-    if (url) return fetch(url).then((response) => response.blob());
-    const pending = imageReads.get(storageKey);
-    if (pending) return pending;
-    const read = store.getItem<Blob>(storageKey).finally(() => imageReads.delete(storageKey));
-    imageReads.set(storageKey, read);
-    return read;
+    if (url) return fetch(url, { signal }).then((response) => response.blob());
+    return readCanvasAsset(storageKey, "content", signal);
 }
 
-// 缩略图按图片的 storageKey 另存一份 WebP，只放在本地 IndexedDB 里，不写进节点数据，也不参与导出和 WebDAV 同步。
-export function previewUrlFor(storageKey?: string) {
-    return storageKey ? previewUrls.get(storageKey) : undefined;
+export function getImagePreviewBlob(storageKey: string, signal?: AbortSignal) {
+    return readCanvasAsset(storageKey, "preview", signal);
 }
 
-// 缩略图在后台补，生成完成后再让用到它的界面重渲染一次。
-export function subscribeImagePreviews(listener: () => void) {
-    previewListeners.add(listener);
-    return () => {
-        previewListeners.delete(listener);
-    };
-}
-
-export function getImagePreviewRevision() {
-    return previewRevision;
-}
-
-export async function ensureImagePreview(storageKey?: string) {
-    if (!storageKey) return undefined;
-    const cached = previewUrls.get(storageKey);
-    if (cached) return cached;
-    const stored = await previewStore.getItem<StoredImagePreview>(storageKey).catch(() => null);
-    if (stored?.version === IMAGE_PREVIEW_VERSION) {
-        if (stored.blob) return cacheImagePreview(storageKey, stored.blob);
-        return objectUrls.get(storageKey);
+export async function getImageWithPreviewBackfill(storageKey: string, signal?: AbortSignal) {
+    const blob = await getImageBlob(storageKey, signal);
+    if (blob) {
+        originalAssetReads.remember(storageKey, blob);
+        queueImagePreview(storageKey);
     }
-    queueImagePreview(storageKey);
-    return undefined;
+    return blob;
 }
 
-// 缩略图生成排成一队，避免一次打开大量图片时同时解码。
 function queueImagePreview(storageKey: string) {
     if (queuedPreviews.has(storageKey)) return;
     queuedPreviews.add(storageKey);
+    // Decode a single original at a time, including legacy images.
     previewQueue = previewQueue
         .then(async () => {
-            const original = await getImageBlob(storageKey);
-            if (original) await storeImagePreview(storageKey, original);
+            const original = originalAssetReads.cached(storageKey);
+            if (!original) return;
+            const preview = await createImageThumbnail(original);
+            if (preview?.type !== "image/webp") return;
+            await canvasData("assets.upload_preview", { id: storageKey, blob: preview }, AbortSignal.timeout(15_000));
+            previewAssetReads.remember(storageKey, preview);
         })
         .catch(() => undefined)
         .finally(() => queuedPreviews.delete(storageKey));
 }
 
-async function storeImagePreview(storageKey: string, original: Blob) {
-    const preview = await createImageThumbnail(original).catch(() => undefined);
-    await previewStore.setItem<StoredImagePreview>(storageKey, { version: IMAGE_PREVIEW_VERSION, blob: preview }).catch(() => undefined);
-    return preview ? cacheImagePreview(storageKey, preview) : undefined;
-}
-
-function cacheImagePreview(storageKey: string, preview: Blob) {
-    const existing = previewUrls.get(storageKey);
-    if (existing) return existing;
-    const url = URL.createObjectURL(preview);
-    previewUrls.set(storageKey, url);
-    previewRevision += 1;
-    previewListeners.forEach((listener) => listener());
-    return url;
-}
-
-async function deleteImagePreview(storageKey: string) {
-    const url = previewUrls.get(storageKey);
-    if (url) URL.revokeObjectURL(url);
-    previewUrls.delete(storageKey);
-    await previewStore.removeItem(storageKey).catch(() => undefined);
-}
-
 export async function setImageBlob(storageKey: string, blob: Blob) {
     await store.setItem(storageKey, blob);
-    await deleteImagePreview(storageKey);
-    await storeImagePreview(storageKey, blob);
+    previewAssetReads.forget(storageKey);
+    originalAssetReads.remember(storageKey, blob);
+    queueImagePreview(storageKey);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
     return url;
 }
 
 export async function imageToDataUrl(image: { url?: string; dataUrl?: string; storageKey?: string }, options?: ImageReadOptions) {
-    const url = image.dataUrl || (await resolveImageUrl(image.storageKey, image.url || ""));
-    if (!url || url.startsWith("data:")) return url;
-    return blobToDataUrl(await fetchImageBlob(url, options));
+    const url = image.dataUrl || image.url || "";
+    if (url.startsWith("data:")) return url;
+    const stored = image.storageKey ? await getImageBlob(image.storageKey, options?.signal) : null;
+    if (stored) return blobToDataUrl(stored);
+    return url ? blobToDataUrl(await fetchImageBlob(url, options)) : "";
 }
 
 export async function deleteStoredImages(keys: Iterable<string>) {
@@ -249,8 +207,9 @@ export async function deleteStoredImages(keys: Iterable<string>) {
             const url = objectUrls.get(key);
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
-            await deleteImagePreview(key);
             await store.removeItem(key);
+            originalAssetReads.forget(key);
+            previewAssetReads.forget(key);
         }),
     );
 }

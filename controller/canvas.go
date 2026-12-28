@@ -303,6 +303,28 @@ func CanvasAsset(c *gin.Context) {
 	common.ApiSuccess(c, asset)
 }
 
+func CanvasAssetPreview(c *gin.Context) {
+	var asset model.CanvasAsset
+	if err := model.DB.Where("user_id = ? AND asset_id = ? AND deleted_at = 0", c.GetInt("id"), c.Param("asset_id")).First(&asset).Error; err != nil {
+		canvasError(c, err)
+		return
+	}
+	if c.Request.Method == http.MethodPut {
+		if err := service.SaveCanvasAssetPreview(asset, c.ContentType(), c.Request.Body); err != nil {
+			canvasError(c, err)
+			return
+		}
+		common.ApiSuccess(c, nil)
+		return
+	}
+	err := service.ServeCanvasFile(c.Writer, c.Request, service.CanvasAssetPreviewKey(asset.StorageKey), "image/webp", "")
+	if errors.Is(err, os.ErrNotExist) {
+		c.Status(http.StatusNoContent)
+	} else if err != nil {
+		canvasError(c, err)
+	}
+}
+
 func CanvasRuns(c *gin.Context) {
 	var runs []model.CanvasGenerationRun
 	offset, _ := strconv.Atoi(c.Query("offset"))

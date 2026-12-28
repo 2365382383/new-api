@@ -1,13 +1,12 @@
 import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
 import i18n from "@/i18n";
-import { ensureImagePreview, resolveImageUrl, uploadImage } from "@/services/image-storage";
-import { resolveMediaUrl } from "@/services/file-storage";
-import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
+import { referenceUrl } from "@/lib/canvas/canvas-node-factory";
+import { hasCanvasMedia } from "@/lib/canvas/canvas-media";
 import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { ReferenceImage } from "@/types/image";
-import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
 export function imageExtension(dataUrl: string) {
     return dataUrl.match(/^data:image[/]([^;]+)/)?.[1] || dataUrl.match(/image[/]([^;]+)/)?.[1] || "png";
@@ -30,69 +29,17 @@ export function generationReferenceUrls(context: { referenceImages: ReferenceIma
     ];
 }
 
-export async function resolveMetadataReferences(metadata: CanvasNodeMetadata) {
+export function readMetadataReferences(metadata: CanvasNodeMetadata): ReferenceImage[] | null {
     if (metadata.generationType !== "edit") return [];
     if (!metadata.references?.length) return null;
-    const references = await Promise.all(
-        metadata.references.map(async (url, index) => {
-            const dataUrl = url.startsWith("image:") ? await resolveImageUrl(url, "") : url;
-            return dataUrl ? { id: `${index}`, name: `reference-${index}.png`, type: "image/png", dataUrl, storageKey: url.startsWith("image:") ? url : undefined } : null;
-        }),
-    );
-    return references.every(Boolean) ? (references as ReferenceImage[]) : null;
-}
-
-type CanvasImageRestoreStorage = {
-    ensureImagePreview: typeof ensureImagePreview;
-    resolveImageUrl: typeof resolveImageUrl;
-    uploadImage: typeof uploadImage;
-};
-
-export async function hydrateCanvasImages(nodes: CanvasNodeData[], storage: CanvasImageRestoreStorage = { ensureImagePreview, resolveImageUrl, uploadImage }) {
-    return Promise.all(
-        nodes.map(async (node) => {
-            const metadata = node.metadata;
-            const content = metadata?.content;
-            if ((node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && metadata?.storageKey) return { ...node, metadata: { ...metadata, content: await resolveMediaUrl(metadata.storageKey, content) } };
-            if (node.type !== CanvasNodeType.Image || !metadata) return node;
-            const images = await Promise.all(
-                (metadata.images || []).map(async (image) => {
-                    if (!image.content && !image.storageKey) return image;
-                    if (image.storageKey) void storage.ensureImagePreview(image.storageKey);
-                    return { ...image, content: await storage.resolveImageUrl(image.storageKey, image.content) };
-                }),
-            );
-            if (metadata.storageKey) {
-                void storage.ensureImagePreview(metadata.storageKey);
-                return { ...node, metadata: { ...metadata, content: await storage.resolveImageUrl(metadata.storageKey, content), images } };
-            }
-            if (!content) return images.some((image, index) => image !== metadata.images?.[index]) ? { ...node, metadata: { ...metadata, images } } : node;
-            if (!content.startsWith("data:image/")) return images.some((image, index) => image !== metadata.images?.[index]) ? { ...node, metadata: { ...metadata, images } } : node;
-            return { ...node, metadata: { ...metadata, ...imageMetadata(await storage.uploadImage(content)) } };
-        }),
-    );
-}
-
-export async function hydrateAssistantImages(sessions: CanvasAssistantSession[]) {
-    const hydrateItem = async <T extends { dataUrl?: string; storageKey?: string }>(item: T) => {
-        if (item.storageKey) return { ...item, dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl) };
-        if (item.dataUrl?.startsWith("data:image/")) {
-            const image = await uploadImage(item.dataUrl);
-            return { ...item, dataUrl: image.url, storageKey: image.storageKey };
-        }
-        return item;
-    };
-    return Promise.all(
-        sessions.map(async (session) => ({
-            ...session,
-            messages: await Promise.all(
-                session.messages.map(async (message) => ({
-                    ...message,
-                    references: await Promise.all((message.references || []).map(hydrateItem)),
-                })),
-            ),
-        })),
-    );
+    if (metadata.references.some((url) => !url)) return null;
+    return metadata.references.map((url, index) => ({
+        id: `${index}`,
+        name: `reference-${index}.png`,
+        type: "image/png",
+        dataUrl: url.startsWith("image:") ? "" : url,
+        storageKey: url.startsWith("image:") ? url : undefined,
+    }));
 }
 
 export function getGenerationCount(count: string) {
@@ -136,10 +83,11 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
 }
 
 export function hasResumableVideoTask(node: CanvasNodeData) {
-    return node.type === CanvasNodeType.Video && Boolean(node.metadata?.videoTaskId) && !node.metadata?.content;
+    return node.type === CanvasNodeType.Video && Boolean(node.metadata?.videoTaskId) && !hasCanvasMedia(node.metadata);
 }
 
 export function resetInterruptedGeneration(nodes: CanvasNodeData[]) {
+    if (!nodes.some((node) => node.metadata?.status === "loading" && !hasResumableVideoTask(node))) return nodes;
     return nodes.map((node) =>
         node.metadata?.status === "loading"
             ? hasResumableVideoTask(node)
@@ -177,13 +125,13 @@ export function findRetrySourceNode(nodeId: string, nodes: CanvasNodeData[], con
 }
 
 export function sourceNodeReferenceImages(node: CanvasNodeData | null) {
-    if (!node || node.type !== CanvasNodeType.Image || !node.metadata?.content) return [];
+    if (!node || node.type !== CanvasNodeType.Image || !node.metadata || !hasCanvasMedia(node.metadata)) return [];
     return [
         {
             id: node.id,
             name: `${node.title || node.id}.png`,
             type: node.metadata.mimeType || "image/png",
-            dataUrl: node.metadata.content,
+            dataUrl: node.metadata.content || "",
             storageKey: node.metadata.storageKey,
         },
     ];

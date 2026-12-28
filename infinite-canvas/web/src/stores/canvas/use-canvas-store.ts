@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 import i18n from "@/i18n";
 import { localForageStorage } from "@/lib/localforage-storage";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
+import { serializeCanvasDocument } from "@/lib/canvas/canvas-document";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 
 export type CanvasProject = {
@@ -52,7 +53,7 @@ export function flushCanvasProjectChanges() {
     clearTimeout(saveTimer);
     saveTimer = undefined;
     const { projects, deletedProjects } = useCanvasStore.getState();
-    const value = JSON.stringify({ state: { projects, deletedProjects }, version: 0 });
+    const value = serializeCanvasDocument({ state: { projects, deletedProjects }, version: 0 });
     projectSave = Promise.resolve(localForageStorage.setItem(CANVAS_STORE_KEY, value));
     return projectSave;
 }
@@ -142,9 +143,12 @@ export const useCanvasStore = create<CanvasStore>((set, get) => {
                 return { projects, deletedProjects, nextProjectOffset: state.nextProjectOffset >= 0 ? 0 : -1 };
             }),
         replaceProjects: (projects, deletedProjects = []) => edit(() => ({ projects, deletedProjects })),
-        updateProject: (id, patch) =>
+        updateProject: (id, patch) => {
+            const current = get().projects.find((project) => project.id === id);
+            if (!current || (Object.keys(patch) as Array<keyof typeof patch>).every((key) => Object.is(current[key], patch[key]))) return;
             edit((state) => ({
                 projects: state.projects.map((project) => (project.id === id ? { ...project, ...patch, updatedAt: new Date().toISOString() } : project)),
-            })),
+            }));
+        },
     };
 });

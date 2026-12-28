@@ -87,6 +87,8 @@ export type CanvasNodeMetadata = {
     primaryImageId?: string;
     storageKey?: string;
     mimeType?: string;
+    coverStorageKey?: string;
+    coverUrl?: string;
     bytes?: number;
     durationMs?: number;
     videoTaskId?: string;

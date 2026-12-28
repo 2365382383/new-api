@@ -2,12 +2,12 @@ import localforage from "localforage";
 import { nanoid } from "nanoid";
 
 import { withLocalProxy } from "@/stores/use-config-store";
+import { originalAssetReads, readCanvasAsset } from "./canvas-asset-reads";
 
 export type UploadedFile = { url: string; storageKey: string; bytes: number; mimeType: string; width?: number; height?: number; durationMs?: number };
 
 const store = localforage.createInstance({ name: "infinite-canvas", storeName: "media_files" });
 const objectUrls = new Map<string, string>();
-const mediaReads = new Map<string, Promise<Blob | null>>();
 
 export async function uploadMediaFile(input: string | Blob, prefix = "file"): Promise<UploadedFile> {
     const blob = typeof input === "string" ? await (await fetch(withLocalProxy(input))).blob() : input;
@@ -15,6 +15,7 @@ export async function uploadMediaFile(input: string | Blob, prefix = "file"): Pr
     await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
+    originalAssetReads.remember(storageKey, blob);
     const meta = blob.type.startsWith("video/") ? await readVideoMeta(url) : blob.type.startsWith("audio/") ? await readAudioMeta(url) : {};
     return { url, storageKey, bytes: blob.size, mimeType: blob.type || "application/octet-stream", ...meta };
 }
@@ -30,20 +31,17 @@ export async function resolveMediaUrl(storageKey?: string, fallback = "") {
     return url;
 }
 
-export function getMediaBlob(storageKey: string) {
+export function getMediaBlob(storageKey: string, signal?: AbortSignal) {
     const url = objectUrls.get(storageKey);
-    if (url) return fetch(url).then((response) => response.blob());
-    const pending = mediaReads.get(storageKey);
-    if (pending) return pending;
-    const read = store.getItem<Blob>(storageKey).finally(() => mediaReads.delete(storageKey));
-    mediaReads.set(storageKey, read);
-    return read;
+    if (url) return fetch(url, { signal }).then((response) => response.blob());
+    return readCanvasAsset(storageKey, "content", signal);
 }
 
 export async function setMediaBlob(storageKey: string, blob: Blob) {
     await store.setItem(storageKey, blob);
     const url = URL.createObjectURL(blob);
     objectUrls.set(storageKey, url);
+    originalAssetReads.remember(storageKey, blob);
     return url;
 }
 
@@ -54,6 +52,7 @@ export async function deleteStoredMedia(keys: Iterable<string>) {
             if (url) URL.revokeObjectURL(url);
             objectUrls.delete(key);
             await store.removeItem(key);
+            originalAssetReads.forget(key);
         }),
     );
 }

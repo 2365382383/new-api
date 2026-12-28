@@ -3,8 +3,9 @@ import { saveAs } from "file-saver";
 
 import i18n from "@/i18n";
 import { createZip } from "@/lib/zip";
-import { getMediaBlob } from "@/services/file-storage";
-import { getImageBlob } from "@/services/image-storage";
+import { readCanvasAsset } from "@/services/canvas-asset-reads";
+import { hasCanvasMedia, readCanvasMedia } from "@/lib/canvas/canvas-media";
+import { serializeCanvasDocument } from "@/lib/canvas/canvas-document";
 import type { CanvasExportAsset, CanvasExportFile } from "@/types/canvas-export";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
@@ -17,7 +18,7 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
             const files: CanvasExportAsset[] = [];
             await Promise.all(
                 collectStorageKeys(project).map(async (storageKey) => {
-                    const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
+                    const blob = await readCanvasAsset(storageKey, "content");
                     if (!blob) return;
                     const path = `projects/${project.id}/files/${safeFileName(storageKey)}.${fileExtension(blob.type, storageKey)}`;
                     files.push({ storageKey, path, mimeType: blob.type || "application/octet-stream", bytes: blob.size });
@@ -29,7 +30,7 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     );
 
     const data: CanvasExportFile = { app: "infinite-canvas", version: 3, exportedAt: new Date().toISOString(), projects: exportedProjects };
-    const zip = await createZip([{ name: "projects.json", data: JSON.stringify(data, null, 2) }, ...zipFiles]);
+    const zip = await createZip([{ name: "projects.json", data: serializeCanvasDocument(data, 2) }, ...zipFiles]);
     saveAs(zip, `${safeFileName(fileName)}.zip`);
 }
 
@@ -47,18 +48,14 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
     await Promise.all(
         nodes.map(async (node) => {
             const title = node.title || node.type;
-            const storageKey = node.metadata?.storageKey || "";
-            if (storageKey) {
-                const blob = storageKey.startsWith("image:") ? await getImageBlob(storageKey) : await getMediaBlob(storageKey);
-                if (blob) return void zipFiles.push({ name: uniqueName(title, fileExtension(blob.type, storageKey)), data: blob });
-            }
             if (node.type === CanvasNodeType.Text) return void zipFiles.push({ name: uniqueName(title, "txt"), data: node.metadata?.content || node.metadata?.prompt || "" });
-            const content = node.metadata?.content;
-            if (content && content.startsWith("data:")) {
-                const blob = await (await fetch(content)).blob();
+            const storageKey = node.metadata?.storageKey || "";
+            const mediaNode = node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio;
+            if (node.metadata && (storageKey || node.metadata.content?.startsWith("data:") || (mediaNode && hasCanvasMedia(node.metadata)))) {
+                const blob = await readCanvasMedia(node.metadata);
                 return void zipFiles.push({ name: uniqueName(title, fileExtension(blob.type, storageKey)), data: blob });
             }
-            zipFiles.push({ name: uniqueName(title, "json"), data: JSON.stringify(node, null, 2) });
+            zipFiles.push({ name: uniqueName(title, "json"), data: serializeCanvasDocument(node, 2) });
         }),
     );
 
@@ -68,8 +65,15 @@ export async function exportCanvasNodes(nodes: CanvasNodeData[], fileName = i18n
 
 function collectStorageKeys(value: unknown, keys = new Set<string>()) {
     if (!value || typeof value !== "object") return [...keys];
-    if ("storageKey" in value && typeof value.storageKey === "string" && value.storageKey.includes(":")) keys.add(value.storageKey);
-    Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectStorageKeys(child, keys)) : collectStorageKeys(item, keys)));
+    for (const [key, item] of Object.entries(value)) {
+        if ((key === "storageKey" || key === "coverStorageKey") && typeof item === "string" && item.includes(":")) keys.add(item);
+        if (key === "references" && Array.isArray(item)) {
+            for (const reference of item) {
+                if (typeof reference === "string" && /^(image|video|audio|file):/.test(reference)) keys.add(reference);
+            }
+        }
+        collectStorageKeys(item, keys);
+    }
     return [...keys];
 }
 

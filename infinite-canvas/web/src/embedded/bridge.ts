@@ -50,6 +50,10 @@ export const ready = new Promise<void>((resolve) => {
       const request = pending.get(reply.id);
       if (!request) return;
       if (reply.type === "response") {
+        if (reply.status === 204) {
+          request.resolve(new Response(null, { status: reply.status, headers: reply.headers }));
+          return;
+        }
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
             request.controller = controller;
@@ -114,13 +118,25 @@ export async function canvasRequest(
   payload: Record<string, unknown> = {},
   signal?: AbortSignal,
 ): Promise<Response> {
-  await ready;
+  if (!port && signal) {
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      if (signal.aborted) return abort();
+      signal.addEventListener("abort", abort, { once: true });
+      void ready.then(() => {
+        signal.removeEventListener("abort", abort);
+        resolve();
+      });
+    });
+  } else {
+    await ready;
+  }
   if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const id = crypto.randomUUID();
   return new Promise<Response>((resolve, reject) => {
     const abort = () => {
       port.postMessage({ type: "cancel", id });
-      const error = new DOMException("Aborted", "AbortError");
+      const error = signal?.reason ?? new DOMException("Aborted", "AbortError");
       const request = pending.get(id);
       request?.controller?.error(error);
       request?.cleanup();

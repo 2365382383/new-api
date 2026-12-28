@@ -4,15 +4,18 @@ import i18n from "@/i18n";
 
 import { NODE_SPECS } from "@/constant/canvas";
 import { registerNodeDefinitions } from "@/lib/canvas/node-registry";
+import { hasCanvasMedia } from "@/lib/canvas/canvas-media";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import type { CanvasNodeDefinition, CanvasNodeResource } from "@/types/canvas-plugin";
 
 // Extensible metadata for built-in nodes, reusing NODE_SPECS for size and initial metadata.
 // Rendering remains in canvas-node's internal renderer, so no Content component is provided.
 function builtinResource(node: CanvasNodeData): CanvasNodeResource | null {
-    if (node.type === CanvasNodeType.Image && node.metadata?.content) return { kind: "image", url: node.metadata.content };
-    if (node.type === CanvasNodeType.Video && node.metadata?.content) return { kind: "video", url: node.metadata.content };
-    if (node.type === CanvasNodeType.Audio && node.metadata?.content) return { kind: "audio", url: node.metadata.content };
+    if (hasCanvasMedia(node.metadata)) {
+        if (node.type === CanvasNodeType.Image) return { kind: "image", url: node.metadata?.content };
+        if (node.type === CanvasNodeType.Video) return { kind: "video", url: node.metadata?.content };
+        if (node.type === CanvasNodeType.Audio) return { kind: "audio", url: node.metadata?.content };
+    }
     if (node.type === CanvasNodeType.Text && (node.metadata?.content || node.metadata?.prompt)) return { kind: "text", text: node.metadata.content || node.metadata.prompt };
     return null;
 }

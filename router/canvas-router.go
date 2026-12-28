@@ -31,6 +31,8 @@ func SetCanvasRouter(router *gin.Engine) {
 	canvas.DELETE("/assets/:asset_id", controller.CanvasAsset)
 	canvas.GET("/assets/:asset_id/content", controller.CanvasAsset)
 	canvas.HEAD("/assets/:asset_id/content", controller.CanvasAsset)
+	canvas.GET("/assets/:asset_id/preview", controller.CanvasAssetPreview)
+	canvas.PUT("/assets/:asset_id/preview", controller.CanvasAssetPreview)
 	canvas.GET("/runs", controller.CanvasRuns)
 	canvas.GET("/runs/:run_id", controller.CanvasRun)
 	canvas.GET("/runs/:run_id/result", controller.CanvasRun)

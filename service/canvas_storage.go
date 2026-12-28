@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,9 +18,62 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"golang.org/x/image/webp"
+	"gorm.io/gorm"
 )
 
 var ErrCanvasAssetTooLarge = errors.New("Canvas file is too large")
+
+const canvasPreviewMaxBytes = 2 << 20
+const canvasPreviewMaxEdge = 768
+
+func CanvasAssetPreviewKey(storageKey string) string {
+	return storageKey + ".preview.webp"
+}
+
+func SaveCanvasAssetPreview(asset model.CanvasAsset, mimeType string, reader io.Reader) error {
+	if asset.Kind != "image" || mimeType != "image/webp" {
+		return model.ErrCanvasInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(reader, canvasPreviewMaxBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > canvasPreviewMaxBytes {
+		return ErrCanvasAssetTooLarge
+	}
+	config, err := webp.DecodeConfig(bytes.NewReader(data))
+	if err != nil || config.Width <= 0 || config.Height <= 0 || max(config.Width, config.Height) > canvasPreviewMaxEdge {
+		return model.ErrCanvasInvalid
+	}
+	if _, err := webp.Decode(bytes.NewReader(data)); err != nil {
+		return model.ErrCanvasInvalid
+	}
+	originalPath, err := CanvasStoragePath(asset.StorageKey)
+	if err != nil {
+		return err
+	}
+	if _, err = os.Stat(originalPath); errors.Is(err, os.ErrNotExist) {
+		return gorm.ErrRecordNotFound
+	} else if err != nil {
+		return err
+	}
+	key := CanvasAssetPreviewKey(asset.StorageKey)
+	if _, _, err := WriteCanvasFile(key, bytes.NewReader(data), canvasPreviewMaxBytes); err != nil {
+		return err
+	}
+	// Purge removes the original first. If it ran during this write, remove
+	// the sidecar as well so a late upload cannot recreate deleted files.
+	if _, err := os.Stat(originalPath); errors.Is(err, os.ErrNotExist) {
+		path, _ := CanvasStoragePath(key)
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return gorm.ErrRecordNotFound
+	} else {
+		return err
+	}
+}
 
 func DownloadCanvasGeneratedImage(ctx context.Context, source string) ([]byte, string, error) {
 	return downloadPlaygroundImage(ctx, source)
@@ -178,12 +232,14 @@ func CleanupCanvasOnce() error {
 		if count != 0 {
 			continue
 		}
-		path, err := CanvasStoragePath(asset.StorageKey)
-		if err != nil {
-			return err
-		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		for _, key := range []string{asset.StorageKey, CanvasAssetPreviewKey(asset.StorageKey)} {
+			path, err := CanvasStoragePath(key)
+			if err != nil {
+				return err
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		if err := model.DB.Where("id = ? AND deleted_at > 0", asset.ID).Delete(&model.CanvasAsset{}).Error; err != nil {
 			return err

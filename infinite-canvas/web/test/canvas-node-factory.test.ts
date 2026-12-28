@@ -9,7 +9,9 @@ const { createCanvasNode } = await import("../src/lib/canvas/canvas-node-factory
 const { CanvasNodeType } = await import("../src/types/canvas");
 const { defaultConfig } = await import("../src/stores/use-config-store");
 const { buildNodeGenerationContext } = await import("../src/components/canvas/canvas-node-generation");
-const { buildGenerationConfig, generationReferenceUrls, hydrateCanvasImages } = await import("../src/lib/canvas/canvas-generation-helpers");
+const { buildGenerationConfig, generationReferenceUrls, hasResumableVideoTask, readMetadataReferences } = await import("../src/lib/canvas/canvas-generation-helpers");
+const { buildCanvasResourceReferences } = await import("../src/lib/canvas/canvas-resource-references");
+const { serializeCanvasDocument } = await import("../src/lib/canvas/canvas-document");
 const { canvasImageConfig } = await import("../src/embedded/image-api");
 const { buildImageGenerationPayload } = await import("../src/embedded/playground/image-payload-builder");
 
@@ -90,27 +92,28 @@ test("image compression is preserved in the serialized generation request", () =
     expect(request).toMatchObject({ aspect_ratio: "3:2", resolution: "1K", output_format: "jpeg", output_compression: 72 });
 });
 
-test("restores canvas images from their stored asset keys when inline content is empty", async () => {
-    const image = createCanvasNode(
-        CanvasNodeType.Image,
-        { x: 0, y: 0 },
-        {
-            storageKey: "image:primary",
-            content: "",
-            images: [{ id: "alternative", content: "", storageKey: "image:alternative" }],
-        },
-    );
+test("serializes storage keys for nodes, batch images and chat attachments without transient URLs", () => {
+    const project = {
+        nodes: [{ metadata: { storageKey: "image:primary", content: "blob:original", images: [{ storageKey: "image:alternative", content: "blob:alternative" }] } }],
+        chatSessions: [{ messages: [{ references: [{ storageKey: "image:chat", dataUrl: "blob:chat" }] }] }],
+    };
+    const saved = serializeCanvasDocument(project);
+    expect(saved).not.toContain("blob:");
+    expect(saved).toContain('"storageKey":"image:primary"');
+    expect(saved).toContain('"storageKey":"image:alternative"');
+    expect(saved).toContain('"storageKey":"image:chat"');
+});
 
-    const [restored] = await hydrateCanvasImages([image], {
-        ensureImagePreview: async () => undefined,
-        resolveImageUrl: async (storageKey, fallback) => (storageKey ? `blob:restored/${storageKey}` : fallback),
-        uploadImage: async () => {
-            throw new Error("Unexpected image upload during restore");
-        },
-    });
+test("treats a stored video with a task ID as complete without loading its content", () => {
+    const video = createCanvasNode(CanvasNodeType.Video, { x: 0, y: 0 }, { videoTaskId: "task-1" });
+    expect(hasResumableVideoTask(video)).toBe(true);
+    expect(hasResumableVideoTask({ ...video, metadata: { ...video.metadata, storageKey: "video:complete" } })).toBe(false);
+});
 
-    expect(restored.metadata?.content).toBe("blob:restored/image:primary");
-    expect(restored.metadata?.images?.[0].content).toBe("blob:restored/image:alternative");
+test("saved edits pass storage-key references to the request without an eager read", () => {
+    expect(readMetadataReferences({ generationType: "edit", references: ["image:original"] })).toMatchObject([
+        { dataUrl: "", storageKey: "image:original" },
+    ]);
 });
 
 test("passes connected image and video assets into the next video generation context", () => {
@@ -119,7 +122,6 @@ test("passes connected image and video assets into the next video generation con
         CanvasNodeType.Image,
         { x: 0, y: 0 },
         {
-            content: "data:image/png;base64,AA==",
             storageKey: "image:reference",
         },
     );
@@ -127,7 +129,6 @@ test("passes connected image and video assets into the next video generation con
         CanvasNodeType.Video,
         { x: 0, y: 0 },
         {
-            content: "blob:reference-video",
             storageKey: "video:reference",
         },
     );
@@ -138,6 +139,7 @@ test("passes connected image and video assets into the next video generation con
     ];
 
     const context = buildNodeGenerationContext(config.id, nodes, connections, "Animate these references");
+    expect(buildCanvasResourceReferences(nodes).map((item) => item.kind)).toEqual(["image", "video"]);
 
     expect(context.referenceImages.map((reference) => reference.storageKey)).toEqual(["image:reference"]);
     expect(context.referenceVideos.map((reference) => reference.storageKey)).toEqual(["video:reference"]);

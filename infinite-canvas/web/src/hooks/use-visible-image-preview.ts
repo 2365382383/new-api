@@ -1,27 +1,30 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 
-import { ensureImagePreview, getImagePreviewRevision, previewUrlFor, subscribeImagePreviews } from "@/services/image-storage";
+import { useCanvasPreview } from "./use-canvas-media";
 
-export function useVisibleImagePreview<T extends HTMLElement>(storageKey?: string) {
+export function useAssetVisibility<T extends HTMLElement>(enabled = true) {
     const ref = useRef<T>(null);
-    useSyncExternalStore(subscribeImagePreviews, getImagePreviewRevision);
-    const previewUrl = previewUrlFor(storageKey);
+    const [visible, setVisible] = useState(false);
 
     useEffect(() => {
         const element = ref.current;
-        if (!element || !storageKey || previewUrl) return;
+        if (!element || !enabled) return;
         if (!("IntersectionObserver" in window)) {
-            void ensureImagePreview(storageKey);
+            setVisible(true);
             return;
         }
-        const observer = new IntersectionObserver((entries) => {
-            if (!entries.some((entry) => entry.isIntersecting)) return;
-            observer.disconnect();
-            void ensureImagePreview(storageKey);
+        const observer = new IntersectionObserver(([entry]) => {
+            setVisible(entry.isIntersecting);
         }, { rootMargin: "120px" });
         observer.observe(element);
         return () => observer.disconnect();
-    }, [previewUrl, storageKey]);
+    }, [enabled]);
 
+    return { ref, visible };
+}
+
+export function useVisibleImagePreview<T extends HTMLElement>(storageKey?: string, backfill = true) {
+    const { ref, visible } = useAssetVisibility<T>(Boolean(storageKey));
+    const previewUrl = useCanvasPreview({ storageKey }, visible, backfill);
     return { ref, previewUrl };
 }

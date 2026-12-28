@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent } from "react";
-import { Button, Image } from "antd";
+import { Button, Image, Modal } from "antd";
 import { FileText, Group, Image as ImageIcon, Music2, Video, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -9,6 +9,9 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { NodeGenerationInput } from "./canvas-node-generation";
 import { CanvasNodeReferenceBar } from "./canvas-node-reference-bar";
+import { CanvasMediaStatus } from "./canvas-media-status";
+import { useCanvasOriginal, useCanvasPreview } from "@/hooks/use-canvas-media";
+import type { ReferenceImage } from "@/types/image";
 import type { CanvasNodeData } from "@/types/canvas";
 
 type CanvasConfigComposerProps = {
@@ -40,7 +43,8 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     const composingRef = useRef(false);
     const [mention, setMention] = useState<MentionState | null>(null);
     const [activeIndex, setActiveIndex] = useState(0);
-    const [imagePreview, setImagePreview] = useState<string | null>(null);
+    const [imagePreview, setImagePreview] = useState<ReferenceImage | null>(null);
+    const original = useCanvasOriginal(imagePreview ? { storageKey: imagePreview.storageKey, content: imagePreview.dataUrl } : undefined);
     const tokens = useMemo(() => parseComposerTokens(value), [value]);
     const referenceById = useMemo(() => new Map(inputs.map((input) => [input.nodeId, input])), [inputs]);
     const candidates = useMemo(() => {
@@ -184,7 +188,10 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
                 />
                 {mention && candidates.length ? <MentionMenu inputs={candidates} allInputs={inputs} activeIndex={Math.min(activeIndex, candidates.length - 1)} theme={theme} onSelect={insertReference} /> : null}
             </div>
-            {imagePreview ? <Image src={imagePreview} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: imagePreview, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
+            {original.url ? <Image src={original.url} alt={t("canvas.composer.imagePreview")} style={{ display: "none" }} preview={{ visible: true, src: original.url, onVisibleChange: (visible) => !visible && setImagePreview(null) }} /> : null}
+            <Modal title={t("canvas.composer.imagePreview")} open={Boolean(imagePreview && !original.url)} footer={null} centered onCancel={() => setImagePreview(null)}>
+                <CanvasMediaStatus status={original.status} onRetry={original.retry} />
+            </Modal>
         </div>
     );
 
@@ -231,9 +238,10 @@ function MentionMenu({ inputs, allInputs, activeIndex, theme, onSelect }: { inpu
 }
 
 function ResourcePreview({ input }: { input: NodeGenerationInput }) {
+    const image = input.type === "image" ? input.image : undefined;
+    const preview = useCanvasPreview(image ? { storageKey: image.storageKey, content: image.dataUrl } : undefined);
     if (input.type === "group") return <span className="grid size-9 shrink-0 place-items-center"><Group className="size-4" /></span>;
-    if (input.type === "image" && input.image) return <img src={input.image.dataUrl} alt="" className="size-9 rounded-md object-cover" />;
-    if (input.type === "video" && input.video) return <video src={input.video.url} className="size-9 rounded-md bg-black object-cover" muted preload="metadata" />;
+    if (preview) return <img src={preview} alt="" className="size-9 rounded-md object-cover" />;
     const Icon = input.type === "audio" ? Music2 : input.type === "video" ? Video : input.type === "image" ? ImageIcon : FileText;
     return (
         <span className="grid size-9 shrink-0 place-items-center rounded-md bg-black/10">
@@ -242,30 +250,33 @@ function ResourcePreview({ input }: { input: NodeGenerationInput }) {
     );
 }
 
-function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (url: string) => void) {
+function createReferenceChip(input: NodeGenerationInput, inputs: NodeGenerationInput[], theme: (typeof canvasThemes)[keyof typeof canvasThemes], onImagePreview: (image: ReferenceImage) => void) {
     const wrapper = document.createElement("span");
     wrapper.contentEditable = "false";
     wrapper.dataset.referenceNodeId = input.nodeId;
     wrapper.className = "mx-px inline-flex h-7 max-w-40 items-center justify-center overflow-hidden rounded-md border px-1 text-xs leading-none align-middle";
     Object.assign(wrapper.style, chipStyle(theme));
-    if (input.type === "image" && input.image) {
+    const reference = input.type === "image" ? input.image : undefined;
+    if (reference?.dataUrl) {
         const image = document.createElement("img");
-        image.src = input.image.dataUrl;
+        image.src = reference.dataUrl;
         image.alt = input.title;
         image.className = "size-6 rounded object-cover";
         wrapper.className = "mx-px inline-flex size-6 items-center justify-center overflow-hidden rounded align-middle";
         wrapper.appendChild(image);
-        wrapper.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onImagePreview(input.image?.dataUrl || "");
-        });
     } else {
         wrapper.title = input.type === "group" ? input.title : input.text || input.title;
         const text = document.createElement("span");
         text.className = "block truncate";
         text.textContent = input.type === "text" ? input.text || input.title : input.title;
         wrapper.appendChild(text);
+    }
+    if (reference) {
+        wrapper.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onImagePreview(reference);
+        });
     }
     return wrapper;
 }

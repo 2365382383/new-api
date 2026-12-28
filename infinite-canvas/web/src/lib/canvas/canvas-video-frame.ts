@@ -36,15 +36,19 @@ export async function captureVideoFrame(source: string, position: VideoFramePosi
 function waitForVideo(video: HTMLVideoElement, eventName: "loadedmetadata" | "loadeddata" | "seeked") {
     return new Promise<void>((resolve, reject) => {
         const finish = () => {
-            video.removeEventListener(eventName, finish);
-            video.removeEventListener("error", fail);
+            cleanup();
             resolve();
         };
         const fail = () => {
-            video.removeEventListener(eventName, finish);
-            video.removeEventListener("error", fail);
+            cleanup();
             reject(new Error("Failed to read video frame"));
         };
+        const cleanup = () => {
+            clearTimeout(timer);
+            video.removeEventListener(eventName, finish);
+            video.removeEventListener("error", fail);
+        };
+        const timer = setTimeout(fail, 15_000);
         video.addEventListener(eventName, finish);
         video.addEventListener("error", fail);
     });

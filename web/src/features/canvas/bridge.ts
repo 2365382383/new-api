@@ -146,6 +146,23 @@ export function canvasEndpoint(
         path: `/assets/${resource(payload)}/content`,
         method: 'GET',
       }
+    case 'assets.preview':
+      return {
+        path: `/assets/${resource(payload)}/preview`,
+        method: 'GET',
+      }
+    case 'assets.upload_preview':
+      if (
+        !(payload.blob instanceof Blob) ||
+        payload.blob.type !== 'image/webp'
+      ) {
+        throw new Error('Invalid canvas content')
+      }
+      return {
+        path: `/assets/${resource(payload)}/preview`,
+        method: 'PUT',
+        body: payload.blob,
+      }
     case 'assets.delete':
       return { path: `/assets/${resource(payload)}`, method: 'DELETE' }
     case 'assets.import':
@@ -318,6 +335,7 @@ export function createCanvasBridge(
         try {
           while (true) {
             const chunk = await reader.read()
+            abort.signal.throwIfAborted()
             if (disposed || !isCurrent()) return
             if (chunk.done) break
             // Send transferable bytes for both SSE and media, without decoding

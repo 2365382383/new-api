@@ -26,11 +26,11 @@ async function referenceValue(item: RequestMedia, kind: MediaKind, rule?: VideoI
             const published = await canvasData<{ url?: string }>("assets.publish_" + kind, { id: item.storageKey }, signal);
             if (published?.url && /^https:\/\//i.test(published.url)) return published.url;
         }
-    } else if (sources.includes("data_url") && "dataUrl" in item) {
-        return imageToDataUrl(item, { signal });
+    } else if ("dataUrl" in item && (sources.includes("data_url") || sources.includes("file"))) {
+        const dataUrl = await imageToDataUrl(item, { signal });
+        if (dataUrl) return sources.includes("data_url") ? dataUrl : dataUrlToFile({ ...item, dataUrl });
     } else if (sources.includes("file")) {
-        if ("dataUrl" in item) return dataUrlToFile({ ...item, dataUrl: await imageToDataUrl(item, { signal }) });
-        const blob = item.storageKey ? await getMediaBlob(item.storageKey) : null;
+        const blob = item.storageKey ? await getMediaBlob(item.storageKey, signal) : null;
         if (blob?.size) return new File([blob], item.name, { type: blob.type });
     }
     throw new Error(i18n.t("embedded.videoMediaUnavailable"));

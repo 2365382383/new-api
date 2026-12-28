@@ -116,6 +116,29 @@ describe('Canvas bridge operations', () => {
     expect(target).not.toHaveProperty('body')
     expect(target).not.toHaveProperty('Authorization')
   })
+  it('routes only validated WebP preview uploads to the owner-scoped asset endpoint', () => {
+    const blob = new Blob(['preview'], { type: 'image/webp' })
+    expect(canvasEndpoint('assets.preview', { id: 'image:one' })).toEqual({
+      path: '/assets/image%3Aone/preview',
+      method: 'GET',
+    })
+    expect(
+      canvasEndpoint('assets.upload_preview', { id: 'image:one', blob })
+    ).toEqual({
+      path: '/assets/image%3Aone/preview',
+      method: 'PUT',
+      body: blob,
+    })
+    expect(() =>
+      canvasEndpoint('assets.upload_preview', { id: '../one', blob })
+    ).toThrow()
+    expect(() =>
+      canvasEndpoint('assets.upload_preview', {
+        id: 'image:one',
+        blob: new Blob(['png'], { type: 'image/png' }),
+      })
+    ).toThrow()
+  })
   it('reads video capabilities through the fixed model API for the selected group', () => {
     const target = canvasEndpoint('models.video-capability', {
       model: 'maker/video',

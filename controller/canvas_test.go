@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"bytes"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -50,6 +52,8 @@ func canvasControllerFixture(t *testing.T) *gin.Engine {
 	engine.POST("/api/canvas/assets/:asset_id/public-url", PublishCanvasAsset)
 	engine.PUT("/api/canvas/assets/:asset_id/content", UploadCanvasAsset)
 	engine.GET("/api/canvas/assets/:asset_id/content", CanvasAsset)
+	engine.GET("/api/canvas/assets/:asset_id/preview", CanvasAssetPreview)
+	engine.PUT("/api/canvas/assets/:asset_id/preview", CanvasAssetPreview)
 	engine.DELETE("/api/canvas/assets/:asset_id", CanvasAsset)
 	engine.GET("/api/canvas/runs", CanvasRuns)
 	engine.GET("/api/canvas/runs/:run_id", CanvasRun)
@@ -108,6 +112,55 @@ func TestCanvasProjectsAssetsAndConflicts(t *testing.T) {
 	response = perform(http.MethodPost, "/api/canvas/assets/video:one/public-url", "", "", "")
 	assert.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "Canvas media publishing is not configured")
+}
+
+func TestCanvasAssetPreviewFollowsOriginalLifecycle(t *testing.T) {
+	engine := canvasControllerFixture(t)
+	// A valid one-pixel WebP. The fixture's original can have a different MIME.
+	preview, err := base64.StdEncoding.DecodeString("UklGRjgAAABXRUJQVlA4ICwAAABwAQCdASoBAAEAAUAmJaACdAFAAAD+8U2tcXNkRR/9wcf/3Bx//cHH7pgAAA==")
+	require.NoError(t, err)
+	request := func(method, path, mime, user string, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/api/canvas"+path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", mime)
+		req.Header.Set("X-Test-User", user)
+		result := httptest.NewRecorder()
+		engine.ServeHTTP(result, req)
+		return result
+	}
+	const assetURL = "/assets/image:legacy"
+	const previewURL = assetURL + "/preview"
+	original := []byte("legacy original bytes")
+	require.Equal(t, http.StatusOK, request(http.MethodPut, assetURL+"/content", "image/png", "", original).Code)
+	assert.Equal(t, http.StatusNoContent, request(http.MethodGet, previewURL, "", "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, request(http.MethodPut, previewURL, "image/webp", "2", preview).Code)
+	assert.Equal(t, http.StatusUnprocessableEntity, request(http.MethodPut, previewURL, "image/png", "", preview).Code)
+	assert.Equal(t, http.StatusUnprocessableEntity, request(http.MethodPut, previewURL, "image/webp", "", original).Code)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, request(http.MethodPut, previewURL, "image/webp", "", make([]byte, (2<<20)+1)).Code)
+	response := request(http.MethodPut, previewURL, "image/webp", "", preview)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, previewURL, "", "2", nil).Code)
+	response = request(http.MethodGet, previewURL, "", "", nil)
+	require.Equal(t, http.StatusOK, response.Code)
+	assert.Equal(t, "image/webp", response.Header().Get("Content-Type"))
+	assert.Equal(t, preview, response.Body.Bytes())
+	assert.Equal(t, original, request(http.MethodGet, assetURL+"/content", "", "", nil).Body.Bytes())
+
+	doc := []byte(`{"project_id":"preview-trash","revision":0,"document":{"id":"preview-trash","title":"Trash","backgroundMode":"lines","nodes":[{"id":"node","type":"image","position":{"x":0,"y":0},"width":200,"height":100,"metadata":{"storageKey":"image:legacy"}}],"connections":[],"chatSessions":[],"viewport":{"x":0,"y":0,"k":1}}}`)
+	require.Equal(t, http.StatusOK, request(http.MethodPost, "/projects", "application/json", "", doc).Code)
+	require.Equal(t, http.StatusOK, request(http.MethodDelete, "/projects/preview-trash?revision=1", "", "", nil).Code)
+	assert.Equal(t, http.StatusConflict, request(http.MethodDelete, assetURL, "", "", nil).Code)
+	assert.Equal(t, http.StatusOK, request(http.MethodGet, previewURL, "", "", nil).Code)
+	expired := time.Now().Add(-31 * 24 * time.Hour).UnixMilli()
+	require.NoError(t, model.DB.Model(&model.CanvasProject{}).Where("project_id = ?", "preview-trash").Update("deleted_at", expired).Error)
+	require.NoError(t, service.CleanupCanvasOnce())
+	require.Equal(t, http.StatusOK, request(http.MethodDelete, assetURL, "", "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, request(http.MethodGet, previewURL, "", "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, request(http.MethodPut, previewURL, "image/webp", "", preview).Code)
+	require.NoError(t, model.DB.Model(&model.CanvasAsset{}).Where("asset_id = ?", "image:legacy").Update("deleted_at", expired).Error)
+	require.NoError(t, service.CleanupCanvasOnce())
+	files, err := os.ReadDir(filepath.Join(service.CanvasStorageRoot(), "user", "1", "assets"))
+	require.NoError(t, err)
+	assert.Empty(t, files)
 }
 
 func TestCanvasGenerationIdempotencyAndArchive(t *testing.T) {

@@ -1,4 +1,5 @@
 import { canvasData, canvasRequest } from "./bridge";
+import { readCanvasAsset } from "../services/canvas-asset-reads";
 import type { CanvasProject } from "../stores/canvas/use-canvas-store";
 
 type Project = { project_id: string; revision: number; title: string; created_at: number; updated_at: number };
@@ -124,7 +125,7 @@ class CanvasStorage {
     return this.namespace === "image_files" || this.namespace === "media_files";
   }
   private ephemeral() {
-    return this.namespace === "image_previews" || this.namespace.includes("plugin");
+    return this.namespace.includes("plugin");
   }
   async getItem<T>(key: string): Promise<T | null> {
     if (this.ephemeral()) return (this.memory.get(key) as T) ?? null;
@@ -133,13 +134,7 @@ class CanvasStorage {
       return JSON.stringify({ state: { ...page, deletedProjects: [] }, version: 0 }) as T;
     }
     if (this.isMedia()) {
-      const response = await canvasRequest("assets.content", { id: key });
-      if (response.status === 404) {
-        await response.body?.cancel();
-        return null;
-      }
-      if (!response.ok) throw new Error("Unable to read canvas media");
-      return (await response.blob()) as T;
+      return await readCanvasAsset(key, "content") as T | null;
     }
     const row = await canvasData<Setting | null>("state.get", { namespace: this.namespace, key });
     this.revisions.set(key, row?.revision ?? 0);

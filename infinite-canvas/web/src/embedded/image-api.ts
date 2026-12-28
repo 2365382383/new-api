@@ -101,7 +101,9 @@ async function performImageRequest(config: AiConfig, prompt: string, references:
   let body: FormData | string;
   if (references.length) {
     const files = await Promise.all(references.map(async (image) => {
-      const file = dataUrlToFile({ ...image, dataUrl: await imageToDataUrl(image, options) });
+      const dataUrl = await imageToDataUrl(image, options);
+      if (!dataUrl) throw new Error(i18n.t("embedded.mediaLoadFailed"));
+      const file = dataUrlToFile({ ...image, dataUrl });
       return { ...image, size: file.size, file };
     }));
     const form = buildImageEditFormData(text, normalized, files, capabilities);

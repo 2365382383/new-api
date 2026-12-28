@@ -88,6 +88,21 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   if (url.pathname.startsWith("/api/")) {
+    if (url.pathname === "/api/user/model-capabilities") {
+      assert.equal(url.searchParams.get("group"), expectedGroup);
+      assert.equal(url.searchParams.get("protocol"), "openai_video");
+      const model = url.searchParams.get("model");
+      assert.ok(model === "H3" || model === "video-sora");
+      const video = {
+        source: "model",
+        configuration: { operations: { generate: {
+          inputs: { input_reference: { max_items: 1, sources: [model === "H3" ? "url" : "file"] } },
+          parameters: { duration: { values: [4] }, resolution: { values: ["720p"] }, aspect_ratio: { values: ["16:9"] } },
+        } } },
+      };
+      send(response, 200, { capabilities: { video } });
+      return;
+    }
     if (url.pathname === "/api/canvas/bootstrap") {
       send(response, 200, envelope({
         user_id: 1,
@@ -163,9 +178,10 @@ const server = http.createServer(async (request, response) => {
         assert.equal(body.aspect_ratio, "16:9");
         assert.equal("seconds" in body, false);
         assert.equal("size" in body, false);
+        if (videoRequests === 1) assert.match(body.input_reference, /^https:\/\/coderapi\.vip\/image-upload\/m_fixture-/);
       } else {
         assert.match(raw, /name="input_reference"|name="first_frame"|name="image\[\]"/);
-        assert.match(raw, /name="seconds"\r\n\r\n4/);
+        assert.match(raw, /name="duration"\r\n\r\n4/);
       }
       videoRequests++;
       send(response, 200, { id: "fixturevideo", status: "queued" });
@@ -191,6 +207,14 @@ const server = http.createServer(async (request, response) => {
       send(response, 200, envelope({ asset_id: url.pathname.split("/").at(-2), mime: "image/png" }));
       return;
     }
+    if (url.pathname.startsWith("/api/canvas/assets/") && url.pathname.endsWith("/preview") && request.method === "PUT") {
+      assert.equal(request.headers["content-type"], "image/webp");
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      assets.set(url.pathname, Buffer.concat(chunks));
+      send(response, 200, envelope(null));
+      return;
+    }
     if (url.pathname.startsWith("/api/canvas/assets/") && url.pathname.endsWith("/public-url") && request.method === "POST") {
       const assetID = url.pathname.split("/").at(-2);
       const content = assets.get(`/api/canvas/assets/${assetID}/content`);
@@ -201,7 +225,9 @@ const server = http.createServer(async (request, response) => {
     }
     if (url.pathname.startsWith("/api/canvas/assets/") && request.method === "GET") {
       const data = assets.get(url.pathname);
-      if (data) send(response, 200, data, "image/png");
+      const preview = url.pathname.endsWith("/preview");
+      if (data) send(response, 200, data, preview ? "image/webp" : "image/png");
+      else if (preview && assets.has(url.pathname.replace(/\/preview$/, "/content"))) send(response, 204, "");
       else send(response, 404, envelope(null));
       return;
     }
