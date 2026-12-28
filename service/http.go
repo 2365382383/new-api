@@ -41,9 +41,9 @@ func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
 	return true
 }
 
-func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
+func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) bool {
 	if c.Writer == nil {
-		return
+		return false
 	}
 
 	body := io.NopCloser(bytes.NewBuffer(data))
@@ -71,9 +71,10 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 		c.Writer.WriteHeader(http.StatusOK)
 	}
 
-	_, err := io.Copy(c.Writer, body)
+	written, err := io.Copy(c.Writer, body)
 	if err != nil {
 		logger.LogError(c, common.LogText("failed to copy response body: %s", err.Error()))
 	}
 	c.Writer.Flush()
+	return err == nil && written == int64(len(data)) && c.Writer.Status() >= 200 && c.Writer.Status() < 300 && (c.Request == nil || c.Request.Context().Err() == nil)
 }

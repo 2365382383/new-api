@@ -185,6 +185,9 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 		if c.Writer.Size() == written {
 			return nil
 		}
+		if !info.ClaudeSignatureViaReply && c.Request.Context().Err() == nil {
+			info.ClaudeSignature.ObserveStreamEvent(&claudeResponse)
+		}
 		s.started = true
 		// In the native format the entire block is forwarded, including
 		// server-side tool calls that are hidden in Chat Completions.
@@ -543,7 +546,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		recordClaudeServerToolUse(info, claudeResponse.Usage.ServerToolUse)
 	}
 
-	service.IOCopyBytesGracefully(c, httpResp, responseData)
+	if service.IOCopyBytesGracefully(c, httpResp, responseData) && !info.ClaudeSignatureViaReply {
+		info.ClaudeSignature.ObserveJSON(&claudeResponse)
+	}
 	return nil
 }
 

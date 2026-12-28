@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
+	"github.com/QuantumNous/new-api/pkg/claudesignature"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/pkg/wsmanager"
@@ -64,6 +65,9 @@ func main() {
 		return
 	}
 	common.SysLog(common.LogText("New API %s started", common.Version))
+	if err := claudesignature.Start(); err != nil {
+		common.SysError(err.Error())
+	}
 	if os.Getenv("GIN_MODE") != "debug" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -278,6 +282,7 @@ func main() {
 	} else if err := controller.WaitForAccountEmails(ctx); err != nil {
 		common.SysError(common.LogText("Timed out waiting for account emails during shutdown"))
 	}
+	claudesignature.Shutdown(ctx)
 	common.SysLog(common.LogText("server exited"))
 }
 

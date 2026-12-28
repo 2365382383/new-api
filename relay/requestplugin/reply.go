@@ -97,6 +97,7 @@ func Reply(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInfo
 	if len(instances) == 0 {
 		return func() {}
 	}
+	info.ClaudeSignatureViaReply = info.ClaudeSignature != nil
 	parent := c.Request.Context()
 	ctx, cancel := context.WithCancel(parent)
 	writer := &replyWriter{
@@ -955,7 +956,14 @@ func (w *replyWriter) finishWhole() {
 		w.ResponseWriter.Header().Set("Content-Length", strconv.Itoa(len(answer)))
 	}
 	w.ResponseWriter.WriteHeader(status)
-	_, _ = w.ResponseWriter.Write(answer)
+	n, err := w.ResponseWriter.Write(answer)
+	if w.info != nil && w.info.ClaudeSignatureViaReply && err == nil && n == len(answer) && w.parent.Err() == nil {
+		var response dto.ClaudeResponse
+		if common.Unmarshal(answer, &response) == nil {
+			w.ResponseWriter.Flush()
+			w.info.ClaudeSignature.ObserveJSON(&response)
+		}
+	}
 }
 
 // stopError is the error the client gets for the stop, and logs a failure.
@@ -1136,12 +1144,13 @@ func (w *replyWriter) passThrough() {
 
 // out writes to the client: one message on a WebSocket, stream bytes
 // otherwise.
-func (w *replyWriter) out(data []byte) {
+func (w *replyWriter) out(data []byte) bool {
 	if w.socket != nil {
 		w.socket(data)
-		return
+		return false
 	}
-	_, _ = w.ResponseWriter.Write(data)
+	n, err := w.ResponseWriter.Write(data)
+	return err == nil && n == len(data)
 }
 
 // eventFields reads the text of a stream event in the client's format: delta
@@ -1398,7 +1407,9 @@ func (w *replyWriter) emit(event *replyEvent) {
 		}
 	}
 	if bytes.Equal(data, event.data) {
-		w.out(event.raw)
+		if w.out(event.raw) {
+			w.observeForwardedClaudeEvent(data)
+		}
 		return
 	}
 	if w.socket != nil {
@@ -1416,7 +1427,30 @@ func (w *replyWriter) emit(event *replyEvent) {
 		block.WriteByte('\n')
 	}
 	block.WriteByte('\n')
-	w.out([]byte(block.String()))
+	if w.out([]byte(block.String())) {
+		w.observeForwardedClaudeEvent(data)
+	}
+}
+
+func (w *replyWriter) observeForwardedClaudeEvent(data []byte) {
+	if w.info == nil || !w.info.ClaudeSignatureViaReply || w.parent.Err() != nil {
+		return
+	}
+	var response dto.ClaudeResponse
+	if common.Unmarshal(data, &response) != nil {
+		return
+	}
+	switch response.Type {
+	case "message_start", "message_stop", "content_block_stop", "content_block_start":
+	case "content_block_delta":
+		if response.Delta == nil || response.Delta.Type != "signature_delta" {
+			return
+		}
+	default:
+		return
+	}
+	w.ResponseWriter.Flush()
+	w.info.ClaudeSignature.ObserveStreamEvent(&response)
 }
 
 // releaseOut writes the released text that no event carried in delta events

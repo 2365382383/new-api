@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/claudesignature"
 	"github.com/QuantumNous/new-api/pkg/requestpatch"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -82,6 +83,9 @@ type TokenCountMeta struct {
 }
 
 type RelayInfo struct {
+	ClaudeSignature         *claudesignature.Observation
+	ClaudeSignatureViaReply bool
+
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string

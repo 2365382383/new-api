@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -16,6 +17,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func TestChannelValidateSettingsRejectsInvalidHTTPTransport(t *testing.T) {
@@ -190,6 +192,76 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 						}
 						assert.ElementsMatch(t, expectedEndpoints, endpoints)
 					}
+				})
+			}
+		})
+	}
+}
+
+func TestClaudeSignatureCaptureChannelMigration(t *testing.T) {
+	type legacyChannel struct {
+		Id            int
+		Type          int
+		Key           string `gorm:"not null"`
+		Name          string
+		OtherSettings string `gorm:"column:settings"`
+	}
+	for _, dialect := range []struct {
+		name string
+		kind common.DatabaseType
+	}{{"sqlite", common.DatabaseTypeSQLite}, {"mysql", common.DatabaseTypeMySQL}, {"postgres", common.DatabaseTypePostgreSQL}} {
+		t.Run(dialect.name, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect.name {
+			case "sqlite":
+				driver = sqlite.Open(filepath.Join(t.TempDir(), "capture.db"))
+			case "mysql":
+				if dsn := os.Getenv("TEST_MYSQL_DSN"); dsn != "" {
+					driver = mysql.Open(dsn)
+				}
+			case "postgres":
+				if dsn := os.Getenv("TEST_POSTGRES_DSN"); dsn != "" {
+					driver = postgres.Open(dsn)
+				}
+			}
+			if driver == nil {
+				t.Skip("test database is not configured")
+			}
+			for _, mode := range []string{"fresh", "upgrade"} {
+				t.Run(mode, func(t *testing.T) {
+					prefix := fmt.Sprintf("sig_%s_%d_", mode, time.Now().UnixNano())
+					db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: prefix}})
+					require.NoError(t, err)
+					sqlDB, err := db.DB()
+					require.NoError(t, err)
+					t.Cleanup(func() { _ = sqlDB.Close() })
+					t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&Channel{})) })
+					oldDB, oldKind := DB, common.MainDatabaseType()
+					DB = db
+					common.SetMainDatabaseType(dialect.kind)
+					t.Cleanup(func() { DB = oldDB; common.SetMainDatabaseType(oldKind) })
+					var channel Channel
+					if mode == "upgrade" {
+						table := db.Table(prefix + "channels")
+						require.NoError(t, table.AutoMigrate(&legacyChannel{}))
+						require.NoError(t, table.Create(&legacyChannel{Id: 7, Type: constant.ChannelTypeSub2API, Key: "test", Name: "legacy", OtherSettings: `{}`}).Error)
+					}
+					require.NoError(t, db.AutoMigrate(&Channel{}))
+					if mode == "fresh" {
+						require.NoError(t, db.Create(&Channel{Id: 7, Type: constant.ChannelTypeSub2API, Key: "test", Name: "new"}).Error)
+					}
+					require.NoError(t, db.First(&channel, 7).Error)
+					assert.Equal(t, ClaudeSignatureCapture{}, channel.ClaudeSignatureCapture)
+					config := ClaudeSignatureCapture{Recording: true, BindingID: 11, Version: 1}
+					require.NoError(t, UpdateClaudeSignatureCapture(t.Context(), 7, config))
+					require.NoError(t, UpdateClaudeSignatureCapture(t.Context(), 7, config))
+					require.NoError(t, db.Model(&Channel{}).Where("id=?", 7).Updates(Channel{Name: "edited", OtherSettings: `{"normal_edit":true}`}).Error)
+					require.NoError(t, db.AutoMigrate(&Channel{}))
+					require.NoError(t, db.First(&channel, 7).Error)
+					assert.Equal(t, config, channel.ClaudeSignatureCapture)
+					assert.Equal(t, "edited", channel.Name)
+					assert.Equal(t, `{"normal_edit":true}`, channel.OtherSettings)
+					assert.Error(t, UpdateClaudeSignatureCapture(t.Context(), 7, ClaudeSignatureCapture{BindingID: 11, Version: 1}))
 				})
 			}
 		})

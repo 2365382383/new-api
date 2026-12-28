@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/claudesignature"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
@@ -204,6 +205,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	if relayFormat == types.RelayFormatClaude {
+		defer func() {
+			outcome := relayInfo.StreamStatus.OutcomeSnapshot()
+			relayInfo.ClaudeSignature.Finish(newAPIError == nil, outcome.Response == relaycommon.ResponseOutcomeCompleted && !outcome.HasErrors)
+		}()
+	}
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.StreamStatus = nil
@@ -233,6 +240,18 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
+		if relayFormat == types.RelayFormatClaude {
+			relayInfo.ClaudeSignature = nil
+			relayInfo.ClaudeSignatureViaReply = false
+			if channel.Type == constant.ChannelTypeSub2API {
+				capture, _ := common.GetContextKeyType[model.ClaudeSignatureCapture](c, constant.ContextKeyChannelClaudeSignature)
+				if capture.Recording {
+					relayInfo.ClaudeSignature = claudesignature.Observe(claudesignature.Binding{
+						ID: capture.BindingID, ChannelID: channel.Id, Version: capture.Version,
+					}, relayInfo.RequestId, relayInfo.OriginModelName)
+				}
+			}
+		}
 
 		// The request plugins' reply checks read the answer this attempt
 		// writes; without a reply instance nothing changes.

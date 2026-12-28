@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/claudesignature"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -26,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -431,4 +434,186 @@ func TestStreamKeepAliveCancellation(t *testing.T) {
 	_, err := c.Writer.WriteString("data: done\n\n")
 	require.NoError(t, err)
 	require.True(t, strings.HasSuffix(recorder.Body.String(), "data: done\n\n"))
+}
+
+func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	user, token := setupResponsesWSRequestTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Ability{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.DB.Model(user).Update("setting", `{"billing_preference":"wallet_only"}`).Error)
+	service.InitHttpClient()
+	const modelName = "claude-3-5-sonnet-20241022"
+	previousRatios := ratio_setting.ModelRatio2JSONString()
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"claude-3-5-sonnet-20241022":1}`))
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousRatios)) })
+	previousRetries, previousTimeout, previousDrain := common.RetryTimes, constant.StreamingTimeout, constant.ClientGoneDrainTimeout
+	common.RetryTimes, constant.StreamingTimeout, constant.ClientGoneDrainTimeout = 1, 10, 10
+	t.Cleanup(func() {
+		common.RetryTimes, constant.StreamingTimeout, constant.ClientGoneDrainTimeout = previousRetries, previousTimeout, previousDrain
+	})
+
+	var uploads atomic.Int32
+	batches := make(chan claudesignature.Batch, 16)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var batch claudesignature.Batch
+		if !assert.NoError(t, common.DecodeJson(r.Body, &batch)) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		batches <- batch
+		if uploads.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer receiver.Close()
+	t.Setenv("CLAUDE_SIGNATURE_INGEST_URL", receiver.URL)
+	t.Setenv("CLAUDE_SIGNATURE_INGEST_KEY", "test-signature-ingest-key")
+	t.Setenv("CLAUDE_SIGNATURE_SPOOL_DIR", t.TempDir())
+	require.NoError(t, claudesignature.Start())
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		claudesignature.Shutdown(ctx)
+	}()
+
+	var firstAttempts atomic.Int32
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		firstAttempts.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"api_error","message":"first upstream unavailable"}}`)
+	}))
+	defer first.Close()
+	disconnected := make(chan struct{})
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			Stream    bool `json:"stream"`
+			MaxTokens int  `json:"max_tokens"`
+		}
+		if !assert.NoError(t, common.DecodeJson(r.Body, &input)) {
+			return
+		}
+		if !input.Stream {
+			block := `{"type":"text","text":"response"}`
+			if input.MaxTokens == 18 {
+				block += `,{"type":"thinking","signature":"V4:json"}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"id":"msg_fixture","type":"message","model":%q,"role":"assistant","content":[%s],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":2}}`, modelName, block)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, payload := range []string{
+			`{"type":"message_start","message":{"id":"msg_fixture","model":"` + modelName + `","usage":{"input_tokens":2}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"V2:part"}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"-two"}}`,
+			`{"type":"content_block_stop","index":0}`,
+		} {
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+		}
+		w.(http.Flusher).Flush()
+		if input.MaxTokens == 17 {
+			select {
+			case <-disconnected:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer second.Close()
+	for index, upstream := range []*httptest.Server{first, second} {
+		priority := int64(100 - index)
+		item := &model.Channel{Name: "signature-fixture", Type: constant.ChannelTypeSub2API, Key: "test-only", Status: common.ChannelStatusEnabled,
+			BaseURL: &upstream.URL, Models: modelName, Group: user.Group, Priority: &priority,
+			ClaudeSignatureCapture: model.ClaudeSignatureCapture{Recording: true, BindingID: int64(index + 1), Version: 1}}
+		require.NoError(t, model.DB.Create(item).Error)
+		require.NoError(t, model.DB.Create(&model.Ability{ChannelId: item.Id, Group: user.Group, Model: modelName, Enabled: true, Priority: &priority}).Error)
+	}
+	engine := gin.New()
+	engine.POST("/v1/messages", middleware.RequestId(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
+		if c.GetHeader("X-Test-Disconnect") == "1" {
+			stop := context.AfterFunc(c.Request.Context(), func() { close(disconnected) })
+			defer stop()
+		}
+		Relay(c, types.RelayFormatClaude)
+	})
+	gateway := httptest.NewServer(engine)
+	defer gateway.Close()
+	var interruptedID string
+	for _, sample := range []struct {
+		tokens             int
+		stream, disconnect bool
+	}{{15, true, false}, {16, false, false}, {17, true, true}, {18, false, false}} {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		body := fmt.Sprintf(`{"model":%q,"stream":%t,"max_tokens":%d,"messages":[{"role":"user","content":"hello"}]}`, modelName, sample.stream, sample.tokens)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/v1/messages", strings.NewReader(body))
+		require.NoError(t, err)
+		request.Header.Set("Authorization", "Bearer sk-"+token.Key)
+		request.Header.Set("Content-Type", "application/json")
+		if sample.disconnect {
+			request.Header.Set("X-Test-Disconnect", "1")
+		}
+		response, err := gateway.Client().Do(request)
+		require.NoError(t, err)
+		if sample.disconnect {
+			interruptedID = response.Header.Get(common.RequestIdKey)
+			reader := bufio.NewReader(response.Body)
+			for {
+				line, err := reader.ReadString('\n')
+				require.NoError(t, err)
+				if strings.HasPrefix(line, `data: {"type":"content_block_stop"`) {
+					break
+				}
+			}
+		} else {
+			data, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, response.StatusCode, string(data))
+		}
+		cancel()
+		_ = response.Body.Close()
+	}
+	seen := map[string]bool{}
+	retried := false
+	var signed, unsigned, interrupted int64
+	var signedBlocks []claudesignature.Signature
+	deadline := time.NewTimer(6 * time.Second)
+	defer deadline.Stop()
+	for signed+unsigned+interrupted < 4 || len(signedBlocks) < 3 || !retried {
+		select {
+		case batch := <-batches:
+			if seen[batch.ID] {
+				retried = true
+				continue
+			}
+			seen[batch.ID] = true
+			for _, count := range batch.Counts {
+				assert.Equal(t, int64(2), count.ID)
+				signed += count.Signed
+				unsigned += count.Unsigned
+				interrupted += count.Interrupted
+			}
+			signedBlocks = append(signedBlocks, batch.Signatures...)
+		case <-deadline.C:
+			t.Fatalf("timed out receiving signature stats: signed=%d unsigned=%d interrupted=%d blocks=%d", signed, unsigned, interrupted, len(signedBlocks))
+		}
+	}
+	assert.Equal(t, int32(4), firstAttempts.Load())
+	assert.Equal(t, int64(2), signed)
+	assert.Equal(t, int64(1), unsigned)
+	assert.Equal(t, int64(1), interrupted)
+	require.Len(t, signedBlocks, 3)
+	interruptedBlock := false
+	for _, block := range signedBlocks {
+		assert.Equal(t, int64(2), block.ID)
+		if block.RequestID == interruptedID {
+			interruptedBlock = true
+			assert.Equal(t, "V2:part-two", block.Value)
+		}
+	}
+	assert.True(t, interruptedBlock, "a delivered block is retained when the client disconnects before message_stop")
 }
