@@ -31,9 +31,8 @@ var canvasMediaGroupTypes = map[string]string{
 	"音频": "audio",
 }
 
-// DefaultImageCapabilities is the OpenAI-compatible fallback used when a
-// caller has no channel-specific image capability. Cataloged image options
-// normally receive their protocol capability from CanvasModelCatalog.
+// DefaultImageCapabilities returns the shared options for an image model
+// without a declaration.
 func DefaultImageCapabilities() *imagedto.ImageModelCapabilities {
 	capabilities := imagedto.ImageCapabilitiesFrom(imagecapability.DefaultCapability())
 	return &capabilities
@@ -136,7 +135,6 @@ func buildGroupModelCatalog(userGroup string, allowAutoMedia bool) ([]CanvasMode
 	}
 	groupTypeDefinitions, groupTypeAssignments := ratio_setting.GetGroupTypeOptionsCopy()
 	generation := jsplugin.DefaultRegistry.Generation()
-	imageCapabilities := map[string]imagecapability.Capability{}
 	for _, group := range groupNames {
 		queryGroups := []string{group}
 		if group == "auto" {
@@ -151,18 +149,6 @@ func buildGroupModelCatalog(userGroup string, allowAutoMedia bool) ([]CanvasMode
 			capability := canvasMediaCapabilityForGroup(ability.Group, groupTypeDefinitions, groupTypeAssignments)
 			if !allowAutoMedia && !canvasGroupAllowsCapability(group, capability) {
 				continue
-			}
-			if capability == "image" {
-				imageKey := group + "\x00" + ability.Model
-				channelCapability, err := model.ImageCapabilityForModel(metadataByName[ability.Model], ability)
-				if err != nil {
-					return nil, err
-				}
-				if current, ok := imageCapabilities[imageKey]; ok {
-					imageCapabilities[imageKey] = imagecapability.Intersect(current, channelCapability)
-				} else {
-					imageCapabilities[imageKey] = channelCapability
-				}
 			}
 			if capability == "video" {
 				adapter := canvasVideoAdapter(ability, generation)
@@ -183,16 +169,23 @@ func buildGroupModelCatalog(userGroup string, allowAutoMedia bool) ([]CanvasMode
 			}
 		}
 	}
+	imageCapabilities := make(map[string]*imagedto.ImageModelCapabilities)
 	for i := range options {
-		if options[i].Capability != "image" {
+		option := &options[i]
+		if option.Capability != "image" {
 			continue
 		}
-		capability, ok := imageCapabilities[options[i].Group+"\x00"+options[i].Name]
-		if !ok {
-			continue
+		capability := imageCapabilities[option.Name]
+		if capability == nil {
+			resolved, err := metadataByName[option.Name].ResolveImageCapability()
+			if err != nil {
+				return nil, err
+			}
+			converted := imagedto.ImageCapabilitiesFrom(resolved)
+			capability = &converted
+			imageCapabilities[option.Name] = capability
 		}
-		converted := imagedto.ImageCapabilitiesFrom(capability)
-		options[i].ImageCapabilities = &converted
+		option.ImageCapabilities = capability
 	}
 	slices.SortFunc(options, func(a, b CanvasModelOption) int {
 		if a.Group != b.Group {

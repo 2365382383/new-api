@@ -129,9 +129,10 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 
 	model.InitColumnNamesForTest()
 	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}, &model.Channel{}, &model.Model{}))
+	testChannelIDs := []int{907, 908, 909, 910, 911, 912, 913}
 	t.Cleanup(func() {
-		require.NoError(t, model.DB.Where("channel_id IN ?", []int{907, 908, 909, 910, 911, 912}).Delete(&model.Ability{}).Error)
-		require.NoError(t, model.DB.Where("id IN ?", []int{907, 908, 909, 910, 911, 912}).Delete(&model.Channel{}).Error)
+		require.NoError(t, model.DB.Where("channel_id IN ?", testChannelIDs).Delete(&model.Ability{}).Error)
+		require.NoError(t, model.DB.Where("id IN ?", testChannelIDs).Delete(&model.Channel{}).Error)
 		require.NoError(t, model.DB.Where("model_name IN ?", []string{"image-with-endpoint-metadata", "gemini-image-without-endpoint-metadata"}).Delete(&model.Model{}).Error)
 	})
 	for _, channel := range []model.Channel{
@@ -141,15 +142,18 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 		{Id: 910, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Name: "untyped-image"},
 		{Id: 911, Type: constant.ChannelTypeGemini, Status: common.ChannelStatusEnabled, Name: "gemini-image-group"},
 		{Id: 912, Type: constant.ChannelTypeSora, Status: common.ChannelStatusEnabled, Name: "sora-video-group"},
+		{Id: 913, Type: constant.ChannelTypeXai, Status: common.ChannelStatusEnabled, Name: "xai-image-group"},
 	} {
 		require.NoError(t, model.DB.Create(&channel).Error)
 	}
 	for _, ability := range []model.Ability{
 		{Group: "image-group", Model: "image-without-endpoint-metadata", ChannelId: 907, Enabled: true},
+		{Group: "image-group", Model: "image-without-endpoint-metadata", ChannelId: 913, Enabled: true},
 		{Group: "video-group", Model: "video-without-endpoint-metadata", ChannelId: 908, Enabled: true},
 		{Group: "audio-group", Model: "audio-without-endpoint-metadata", ChannelId: 909, Enabled: true},
 		{Group: "untyped-image", Model: "image-with-endpoint-metadata", ChannelId: 910, Enabled: true},
 		{Group: "image-group", Model: "gemini-image-without-endpoint-metadata", ChannelId: 911, Enabled: true},
+		{Group: "image-group", Model: "gemini-image-without-endpoint-metadata", ChannelId: 913, Enabled: true},
 		{Group: "video-group", Model: "mixed-video", ChannelId: 908, Enabled: true},
 		{Group: "video-group", Model: "mixed-video", ChannelId: 912, Enabled: true},
 	} {
@@ -161,7 +165,7 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	}).Error)
 	require.NoError(t, model.DB.Create(&model.Model{
 		ModelName:    "gemini-image-without-endpoint-metadata",
-		Capabilities: `{"image":{"size_mode":"aspect_ratio_resolution","sizes":[],"aspect_ratios":["18:9"],"resolutions":["2K"],"qualities":[],"output_formats":[],"default_aspect_ratio":"18:9","default_resolution":"2K","supports_editing":false,"supports_moderation":false,"supports_output_compression":false,"max_images":4}}`,
+		Capabilities: `{"image":{"size_mode":"aspect_ratio_resolution","aspect_ratios":["18:9"],"resolutions":["2K","4K"],"output_formats":["jpeg","png"],"default_aspect_ratio":"18:9","default_resolution":"2K","default_output_format":"jpeg","supports_editing":true,"max_images":6}}`,
 	}).Error)
 
 	options, err := CanvasModelCatalog("default")
@@ -169,15 +173,16 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	imageOption, ok := slicesValue(options, "image-without-endpoint-metadata", "image-group", "image")
 	require.True(t, ok)
 	require.NotNil(t, imageOption.ImageCapabilities)
-	assert.Equal(t, "openai", imageOption.ImageCapabilities.Provider)
+	assert.Equal(t, DefaultImageCapabilities(), imageOption.ImageCapabilities)
 	geminiOption, ok := slicesValue(options, "gemini-image-without-endpoint-metadata", "image-group", "image")
 	require.True(t, ok)
 	require.NotNil(t, geminiOption.ImageCapabilities)
-	assert.Equal(t, "gemini", geminiOption.ImageCapabilities.Provider)
-	assert.Empty(t, geminiOption.ImageCapabilities.Qualities)
 	assert.Equal(t, []string{"18:9"}, geminiOption.ImageCapabilities.AspectRatios)
+	assert.Equal(t, []string{"2K", "4K"}, geminiOption.ImageCapabilities.Resolutions)
 	assert.Equal(t, "2K", geminiOption.ImageCapabilities.DefaultResolution)
-	assert.False(t, geminiOption.ImageCapabilities.SupportsEditing)
+	assert.Equal(t, []string{"jpeg", "png"}, geminiOption.ImageCapabilities.OutputFormats)
+	assert.True(t, geminiOption.ImageCapabilities.SupportsEditing)
+	assert.Equal(t, 6, geminiOption.ImageCapabilities.MaxImages)
 	assert.Contains(t, options, CanvasModelOption{Name: "video-without-endpoint-metadata", Group: "video-group", Capability: "video", VideoAdapter: "openai"})
 	assert.Contains(t, options, CanvasModelOption{Name: "mixed-video", Group: "video-group", Capability: "video", VideoAdapter: "unsupported"})
 	assert.Contains(t, options, CanvasModelOption{Name: "audio-without-endpoint-metadata", Group: "audio-group", Capability: "audio"})
@@ -207,6 +212,14 @@ func TestCanvasCatalogUsesMediaGroupTypesWithoutEndpointFiltering(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, playgroundGroups, 2)
 	assert.Equal(t, "auto", playgroundGroups[0].Value)
+	for _, group := range playgroundGroups {
+		require.Len(t, group.Models, 2)
+		for _, option := range group.Models {
+			canvasOption, ok := slicesValue(options, option.Value, "image-group", "image")
+			require.True(t, ok)
+			assert.Equal(t, *canvasOption.ImageCapabilities, option.Capabilities)
+		}
+	}
 }
 
 func slicesValue(options []CanvasModelOption, name, group, capability string) (CanvasModelOption, bool) {

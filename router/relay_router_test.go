@@ -183,6 +183,10 @@ func TestPlaygroundGeminiImageEditRelaysTenReferencesAndReturnsTheFinalImage(t *
 	channel.Models = "nano-banana-3,imagen-alias"
 	channel.ModelMapping = common.GetPointer(`{"nano-banana-3":"gemini-nano-banana-3","imagen-alias":"imagen-4.0-generate-001"}`)
 	harness.install(t, channel)
+	require.NoError(t, model.DB.Create(&model.Model{
+		ModelName:    "imagen-alias",
+		Capabilities: `{"image":{"size_mode":"aspect_ratio_resolution","aspect_ratios":["1:1"],"resolutions":["1K","2K"],"supports_editing":false,"max_images":4}}`,
+	}).Error)
 	groups, err := service.GetUserImageModelGroups("default")
 	require.NoError(t, err)
 	require.Len(t, groups, 1)

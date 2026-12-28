@@ -11,7 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	imagedto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/pkg/imagecapability"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
@@ -337,15 +336,8 @@ func updatePricing() {
 	//这里使用切片而不是Set，因为一个模型可能支持多个端点类型，并且第一个端点是优先使用端点
 	modelSupportEndpointsStr := make(map[string][]string)
 	modelAbilities := make(map[string][]AbilityWithChannel)
-	type imageAggregate struct {
-		value       imagecapability.Capability
-		initialized bool
-		unsupported bool
-	}
-	imageCapabilities := make(map[string]imageAggregate)
 	groupEndpoints := make(map[string]map[string][]constant.EndpointType)
 	groupPlugins := make(map[string]map[string][]string)
-	groupImages := make(map[string]map[string]imageAggregate)
 	advancedCustomConfigs := loadPricingAdvancedCustomConfigs(enableAbilities)
 	metadataEndpointTypes := make(map[string][]constant.EndpointType)
 	for modelName, meta := range metaMap {
@@ -414,33 +406,6 @@ func updatePricing() {
 			}
 		}
 		modelSupportEndpointsStr[ability.Model] = endpoints
-		if slices.Contains(channelTypes, constant.EndpointTypeImageGeneration) {
-			if groupImages[ability.Model] == nil {
-				groupImages[ability.Model] = make(map[string]imageAggregate)
-			}
-			groupImage := groupImages[ability.Model][ability.Group]
-			current := imageCapabilities[ability.Model]
-			capability, capabilityErr := ImageCapabilityForModel(metaMap[ability.Model], ability)
-			if capabilityErr != nil {
-				common.SysLog(common.LogText("resolve image model capabilities error: model=%s, error=%v", ability.Model, capabilityErr))
-				current.unsupported = true
-				groupImage.unsupported = true
-			}
-			if current.initialized {
-				current.value = imagecapability.Intersect(current.value, capability)
-			} else {
-				current.value = capability
-				current.initialized = true
-			}
-			if groupImage.initialized {
-				groupImage.value = imagecapability.Intersect(groupImage.value, capability)
-			} else {
-				groupImage.value = capability
-				groupImage.initialized = true
-			}
-			groupImages[ability.Model][ability.Group] = groupImage
-			imageCapabilities[ability.Model] = current
-		}
 	}
 
 	// Explicit custom endpoints remain available; standard routes cannot be
@@ -512,17 +477,22 @@ func updatePricing() {
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
 			GroupEndpointTypes:     groupEndpoints[model],
 			GroupPluginKeys:        groupPlugins[model],
-			GroupImageCapabilities: make(map[string]*imagedto.ImageModelCapabilities),
 		}
-		for groupName, aggregate := range groupImages[model] {
-			if aggregate.initialized && !aggregate.unsupported {
-				converted := imagedto.ImageCapabilitiesFrom(aggregate.value)
-				pricing.GroupImageCapabilities[groupName] = &converted
+		for groupName, endpoints := range pricing.GroupEndpointTypes {
+			if !slices.Contains(endpoints, constant.EndpointTypeImageGeneration) {
+				continue
 			}
-		}
-		if capability := imageCapabilities[model]; capability.initialized && !capability.unsupported {
-			converted := imagedto.ImageCapabilitiesFrom(capability.value)
-			pricing.ImageCapabilities = &converted
+			if pricing.ImageCapabilities == nil {
+				capability, err := metaMap[model].ResolveImageCapability()
+				if err != nil {
+					common.SysLog(common.LogText("resolve image model capabilities error: model=%s, error=%v", model, err))
+					break
+				}
+				converted := imagedto.ImageCapabilitiesFrom(capability)
+				pricing.ImageCapabilities = &converted
+				pricing.GroupImageCapabilities = make(map[string]*imagedto.ImageModelCapabilities)
+			}
+			pricing.GroupImageCapabilities[groupName] = pricing.ImageCapabilities
 		}
 
 		// 补充模型元数据（描述、标签、供应商、状态）
@@ -650,19 +620,6 @@ func updatePricing() {
 	modelEnableGroupsLock.Unlock()
 
 	lastGetPricingTime = time.Now()
-}
-
-// imageCapabilityForChannelType keeps provider-specific image behavior tied
-// to the configured channel protocol. Model names and aliases remain data in
-// the model/channel catalog rather than source-level capability switches.
-func ImageCapabilityForChannelType(channelType int) imagecapability.Capability {
-	if channelType == constant.ChannelTypeGemini {
-		return imagecapability.GeminiNativeCapability()
-	}
-	if channelType == constant.ChannelTypeXai {
-		return imagecapability.XAINativeCapability()
-	}
-	return imagecapability.DefaultCapability()
 }
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射

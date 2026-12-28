@@ -219,7 +219,7 @@ URL 中保存分类 ID 和分组名，支持刷新、复制链接、浏览器后
 | `groups[].model_count` | 当前用户可见且启用该分组的去重模型数量。 |
 | `data[].group_type_ids` | 服务端依据该模型当前可见分组计算的类型 ID 集合，用于分类过滤和数量统计。 |
 | `data[].group_endpoint_types` | 由已启用 ability、实际渠道配置和插件绑定解析的分组端点；隐藏分组从响应中删除。 |
-| `data[].group_image_capabilities` | 可选的分组图片能力，组内多个渠道使用既有保守交集；单组选中时读取该组参数。 |
+| `data[].group_image_capabilities` | 按可使用图片生成入口的分组提供模型图片能力。显式配置优先，缺省使用内置配置。 |
 | `data[].group_plugin_keys` | 每个可见分组实际绑定的公开插件键。用于限制供应商价格，不包含渠道 ID、密钥、上游地址或内部绑定配置。 |
 
 ### 5.2 为什么不能只返回 `group_types`

@@ -46,10 +46,8 @@ func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	return abilities, err
 }
 
-// GetEnabledAbilitiesWithChannelsByGroups is the narrow read model used by
-// Playground capability discovery. It joins the actual channel mapping so a
-// public model name can be resolved to the upstream image model before its
-// capabilities are exposed.
+// GetEnabledAbilitiesWithChannelsByGroups lists models served by enabled
+// channels in the requested catalog groups.
 func GetEnabledAbilitiesWithChannelsByGroups(groups []string) ([]AbilityWithChannel, error) {
 	if len(groups) == 0 {
 		return []AbilityWithChannel{}, nil
