@@ -22,7 +22,7 @@ func TestGeminiNativeCapabilityUsesProtocolOptions(t *testing.T) {
 	assert.Equal(t, ProviderGemini, capability.Provider)
 	assert.NotContains(t, capability.AspectRatios, "auto")
 	assert.NotContains(t, capability.Qualities, "low")
-	assert.False(t, capability.SupportsEditing)
+	assert.True(t, capability.SupportsEditing)
 	assert.Equal(t, 4, capability.MaxImages)
 }
 
@@ -64,7 +64,7 @@ func TestApplyModelConfigurationPreservesDeclaredDefaults(t *testing.T) {
 	assert.Empty(t, gemini.OutputFormats)
 	assert.Equal(t, "18:9", gemini.DefaultAspectRatio)
 	assert.Equal(t, []string{"16:9", "18:9"}, gemini.AspectRatios)
-	assert.False(t, gemini.SupportsEditing)
+	assert.True(t, gemini.SupportsEditing)
 }
 
 func TestApplyModelConfigurationAllowsDimensionsOnOpenAIOnly(t *testing.T) {

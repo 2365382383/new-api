@@ -50,6 +50,15 @@ func handlePlaygroundRelay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		return
 	}
+	if form := c.Request.MultipartForm; form != nil {
+		defer func() {
+			_ = form.RemoveAll()
+			// The relay can reparse the body and leave a second temporary form.
+			if parsed := c.Request.MultipartForm; parsed != nil && parsed != form {
+				_ = parsed.RemoveAll()
+			}
+		}()
+	}
 
 	relayInfo, err := relaycommon.GenRelayInfo(c, relayFormat, nil, nil)
 	if err != nil {

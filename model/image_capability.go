@@ -120,8 +120,12 @@ func GetResolvedModelMetadata(names []string) (map[string]*Model, error) {
 
 // ImageCapabilityForModel resolves workbench options without changing public
 // API request handling. Missing model configuration preserves protocol defaults.
-func ImageCapabilityForModel(metadata *Model, channelType int) (imagecapability.Capability, error) {
-	protocol := ImageCapabilityForChannelType(channelType)
+func ImageCapabilityForModel(metadata *Model, ability AbilityWithChannel) (imagecapability.Capability, error) {
+	protocol := ImageCapabilityForChannelType(ability.ChannelType)
+	if protocol.Provider == imagecapability.ProviderGemini {
+		upstreamModel, _, err := common.ResolveModelMapping(ability.Model, ability.ChannelModelMapping)
+		protocol.SupportsEditing = err == nil && !imagecapability.IsImagenModel(upstreamModel)
+	}
 	if metadata == nil {
 		return protocol, nil
 	}

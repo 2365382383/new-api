@@ -8175,7 +8175,7 @@
     "You are offline. Updates will be checked when you reconnect.": "目前處於離線狀態，恢復連線後將檢查更新。",
     "You are running the latest version ({{version}}).": "您正在執行最新版本 ({{version}})。",
     "You can add models manually or try fetching again.": "可以手動新增模型，也可以重新取得。",
-    "You can attach up to 4 reference images": "最多可新增 4 張參考圖片",
+    "You can attach up to {{max}} reference images": "最多可新增 {{max}} 張參考圖片",
     "You can close this tab once the binding completes or a success message appears in the original window.": "連結完成後或原窗口出現成功訊息後，您可以關閉此標籤頁。",
     "You can close this tab.": "此分頁可以關閉了。",
     "You can create at most {{count}} access tokens": "最多可建立 {{count}} 個存取令牌",

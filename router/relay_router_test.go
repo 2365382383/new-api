@@ -1,7 +1,13 @@
 package router
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,10 +15,16 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -144,6 +156,102 @@ func TestGeminiRelayHandsLongRunningPredictionToPluginRoute(t *testing.T) {
 			assert.Contains(t, recorder.Body.String(), `"code":"model_not_found"`)
 		})
 	}
+}
+
+func TestPlaygroundGeminiImageEditRelaysTenReferencesAndReturnsTheFinalImage(t *testing.T) {
+	harness := newRelayHarness(t)
+	t.Setenv("PLAYGROUND_IMAGE_STORAGE_PATH", t.TempDir())
+	multipartTempDir := t.TempDir()
+	t.Setenv("TMPDIR", multipartTempDir)
+	previousFileLimit := constant.MaxFileDownloadMB
+	constant.MaxFileDownloadMB = 1
+	t.Cleanup(func() { constant.MaxFileDownloadMB = previousFileLimit })
+	require.NoError(t, model.DB.AutoMigrate(&model.Model{}, &model.PlaygroundImageBatch{}, &model.PlaygroundImageTask{}))
+	previousGroups := setting.UserUsableGroups2JSONString()
+	previousTypes, previousAssignments := ratio_setting.GroupTypeOptions2JSONString()
+	previousPrices := ratio_setting.ModelPrice2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousGroups))
+		require.NoError(t, ratio_setting.UpdateGroupTypeOptionsByJSONString(previousTypes, previousAssignments))
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(previousPrices))
+	})
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"Default"}`))
+	require.NoError(t, ratio_setting.UpdateGroupTypeOptionsByJSONString(`{"image":{"name":"图片"}}`, `{"default":"image"}`))
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"nano-banana-3":0.01}`))
+
+	channel := harness.newChannel(constant.ChannelTypeGemini, "test-gemini-key")
+	channel.Models = "nano-banana-3,imagen-alias"
+	channel.ModelMapping = common.GetPointer(`{"nano-banana-3":"gemini-nano-banana-3","imagen-alias":"imagen-4.0-generate-001"}`)
+	harness.install(t, channel)
+	groups, err := service.GetUserImageModelGroups("default")
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+	editing := make(map[string]bool)
+	for _, option := range groups[0].Models {
+		editing[option.Value] = option.Capabilities.SupportsEditing
+	}
+	assert.Equal(t, map[string]bool{"nano-banana-3": true, "imagen-alias": false}, editing)
+
+	var pngImage bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	require.NoError(t, encoder.Encode(&pngImage, image.NewRGBA(image.Rect(0, 0, 256, 128))))
+	encodedImage := base64.StdEncoding.EncodeToString(pngImage.Bytes())
+	harness.upstream.respond = func(w http.ResponseWriter, _ int, _ capturedRequest) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[`+
+			`{"thought":true,"inlineData":{"mimeType":"image/png","data":"preview"}},`+
+			`{"text":"Here is the edit"},`+
+			`{"inlineData":{"mimeType":"image/png","data":"`+encodedImage+`"}}]}}],`+
+			`"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":80,"totalTokenCount":130}}`)
+	}
+
+	files := make([]formFile, 0, 10)
+	for index := range 10 {
+		files = append(files, formFile{
+			field: "image", filename: fmt.Sprintf("reference-%d.png", index+1),
+			contentType: "application/octet-stream", content: pngImage.Bytes(),
+		})
+	}
+	contentType, body := multipartRequest(t, map[string]string{
+		"client_batch_id": "gemini-edit", "prompt": "combine the reference images", "model": "nano-banana-3",
+		"group": "default", "aspect_ratio": "4:3", "resolution": "2K", "response_format": "b64_json",
+	}, files...)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Set("id", harness.userID)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/playground/image-batches/edits", strings.NewReader(body))
+	ctx.Request.Header.Set("Content-Type", contentType)
+	controller.CreatePlaygroundImageEditBatch(ctx)
+	require.Equal(t, http.StatusAccepted, recorder.Code, recorder.Body.String())
+
+	var batch model.PlaygroundImageBatch
+	require.NoError(t, model.DB.Where("client_batch_id = ?", "gemini-edit").First(&batch).Error)
+	var task model.PlaygroundImageTask
+	require.NoError(t, model.DB.Where("batch_record_id = ?", batch.ID).First(&task).Error)
+	result, err := controller.ExecutePlaygroundImageRelay(context.Background(), &task, &batch)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, result.StatusCode, string(result.Body))
+	tempFiles, err := os.ReadDir(multipartTempDir)
+	require.NoError(t, err)
+	assert.Empty(t, tempFiles)
+	var response dto.ImageResponse
+	require.NoError(t, common.Unmarshal(result.Body, &response))
+	assert.Equal(t, []dto.ImageData{{B64Json: encodedImage, MimeType: "image/png"}}, response.Data)
+
+	requests := harness.upstream.captured()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/v1beta/models/gemini-nano-banana-3:generateContent", requests[0].URL)
+	assert.Equal(t, "application/json", requests[0].Header.Get("Content-Type"))
+	var request dto.GeminiChatRequest
+	require.NoError(t, common.UnmarshalJsonStr(requests[0].Body, &request))
+	require.Len(t, request.Contents, 1)
+	parts := request.Contents[0].Parts
+	require.Len(t, parts, 11)
+	assert.Equal(t, "combine the reference images", parts[0].Text)
+	for _, part := range parts[1:] {
+		assert.Equal(t, &dto.GeminiInlineData{MimeType: "image/png", Data: encodedImage}, part.InlineData)
+	}
+	assert.JSONEq(t, `{"aspectRatio":"4:3","imageSize":"2K"}`, string(request.GenerationConfig.ImageConfig))
 }
 
 func setupRelayRouterTestDB(t *testing.T) {

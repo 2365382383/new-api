@@ -420,7 +420,7 @@ func updatePricing() {
 			}
 			groupImage := groupImages[ability.Model][ability.Group]
 			current := imageCapabilities[ability.Model]
-			capability, capabilityErr := ImageCapabilityForModel(metaMap[ability.Model], ability.ChannelType)
+			capability, capabilityErr := ImageCapabilityForModel(metaMap[ability.Model], ability)
 			if capabilityErr != nil {
 				common.SysLog(common.LogText("resolve image model capabilities error: model=%s, error=%v", ability.Model, capabilityErr))
 				current.unsupported = true

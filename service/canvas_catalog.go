@@ -154,7 +154,7 @@ func buildGroupModelCatalog(userGroup string, allowAutoMedia bool) ([]CanvasMode
 			}
 			if capability == "image" {
 				imageKey := group + "\x00" + ability.Model
-				channelCapability, err := model.ImageCapabilityForModel(metadataByName[ability.Model], ability.ChannelType)
+				channelCapability, err := model.ImageCapabilityForModel(metadataByName[ability.Model], ability)
 				if err != nil {
 					return nil, err
 				}

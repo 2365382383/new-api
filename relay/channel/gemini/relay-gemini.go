@@ -19,6 +19,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
@@ -848,6 +849,9 @@ func GeminiNativeImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp 
 	}
 	for _, candidate := range geminiResponse.Candidates {
 		for _, part := range candidate.Content.Parts {
+			if info.RelayMode == relayconstant.RelayModeImagesEdits && part.Thought {
+				continue
+			}
 			if part.InlineData == nil || part.InlineData.Data == "" || !strings.HasPrefix(part.InlineData.MimeType, "image/") {
 				continue
 			}

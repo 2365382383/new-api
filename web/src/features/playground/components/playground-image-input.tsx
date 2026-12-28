@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { ImagePlusIcon, SendIcon, XIcon } from 'lucide-react'
 import { nanoid } from 'nanoid'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -47,6 +47,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { PLAYGROUND_IMAGE_MAX_COUNT } from '../constants'
 import {
@@ -83,7 +85,7 @@ interface PlaygroundImageInputProps {
   ) => void
 }
 
-const MAX_REFERENCE_IMAGE_COUNT = 4
+const MAX_REFERENCE_IMAGE_COUNT = 10
 const MAX_REFERENCE_IMAGE_SIZE = 20 * 1024 * 1024
 
 const controlClassName =
@@ -161,7 +163,7 @@ export function PlaygroundImageInput({
   onPromptChange,
   onSubmit,
 }: PlaygroundImageInputProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [referenceImages, setReferenceImages] = useState<ImageReferenceInput[]>(
     []
@@ -171,6 +173,9 @@ export function PlaygroundImageInput({
   )
   const [countInput, setCountInput] = useState(() =>
     String(normalizeImageGenerationCount(config.n))
+  )
+  const [previousConfiguredCount, setPreviousConfiguredCount] = useState(
+    config.n
   )
 
   const hasPrompt = Boolean(prompt.trim())
@@ -183,15 +188,18 @@ export function PlaygroundImageInput({
     isConfigDisabled || !hasImageModels || !supportsReferenceImages
   const isSubmitDisabled = Boolean(disabled) || !hasPrompt || !config.model
 
-  useEffect(() => {
-    if (supportsReferenceImages) return
+  if (
+    !supportsReferenceImages &&
+    (referenceImages.length > 0 || previewImage)
+  ) {
     setReferenceImages([])
     setPreviewImage(null)
-  }, [supportsReferenceImages])
+  }
 
-  useEffect(() => {
+  if (!Object.is(previousConfiguredCount, config.n)) {
+    setPreviousConfiguredCount(config.n)
     setCountInput(String(normalizeImageGenerationCount(config.n)))
-  }, [config.n])
+  }
 
   const commitCountInput = () => {
     const normalized = normalizeImageGenerationCount(Number(countInput))
@@ -235,7 +243,9 @@ export function PlaygroundImageInput({
 
     let nextImages: ImageReferenceInput[]
     try {
-      nextImages = await Promise.all(imageFiles.map(createReferenceImage))
+      nextImages = await Promise.all(
+        imageFiles.slice(0, MAX_REFERENCE_IMAGE_COUNT).map(createReferenceImage)
+      )
     } catch {
       toast.error(t('Failed to read reference image'))
       return
@@ -246,13 +256,15 @@ export function PlaygroundImageInput({
         MAX_REFERENCE_IMAGE_COUNT - prev.length,
         0
       )
-      if (availableSlots <= 0) {
-        toast.error(t('You can attach up to 4 reference images'))
-        return prev
+      if (imageFiles.length > availableSlots) {
+        const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+        toast.error(
+          t('You can attach up to {{max}} reference images', {
+            max: formatNumber(MAX_REFERENCE_IMAGE_COUNT, locale),
+          })
+        )
       }
-      if (nextImages.length > availableSlots) {
-        toast.error(t('You can attach up to 4 reference images'))
-      }
+      if (availableSlots === 0) return prev
       return [...prev, ...nextImages.slice(0, availableSlots)]
     })
   }

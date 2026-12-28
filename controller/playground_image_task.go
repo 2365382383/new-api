@@ -27,7 +27,7 @@ import (
 
 const (
 	playgroundImageTaskPageSizeMax = 200
-	playgroundImageReferenceMax    = 4
+	playgroundImageReferenceMax    = 10
 )
 
 type playgroundImageTaskResponse struct {
@@ -236,7 +236,7 @@ func CreatePlaygroundImageEditBatch(c *gin.Context) {
 	files := append([]*multipart.FileHeader(nil), form.File["image"]...)
 	files = append(files, form.File["image[]"]...)
 	if len(files) == 0 || len(files) > playgroundImageReferenceMax {
-		playgroundImageAPIError(c, http.StatusBadRequest, "image edits require 1 to 4 reference images")
+		playgroundImageAPIError(c, http.StatusBadRequest, fmt.Sprintf("image edits require 1 to %d reference images", playgroundImageReferenceMax))
 		return
 	}
 

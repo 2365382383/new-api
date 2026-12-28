@@ -63,8 +63,13 @@ func GeminiNativeCapability() Capability {
 		Resolutions:        append([]string(nil), defaultResolutions...),
 		DefaultAspectRatio: "1:1",
 		DefaultResolution:  "1K",
+		SupportsEditing:    true,
 		MaxImages:          4,
 	}
+}
+
+func IsImagenModel(modelName string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(modelName)), "imagen-")
 }
 
 // XAINativeCapability describes the xAI image request contract selected by

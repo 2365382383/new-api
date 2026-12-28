@@ -1,9 +1,12 @@
 package gemini
 
 import (
+	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,6 +27,7 @@ import (
 )
 
 type Adaptor struct {
+	convertedImageEdit bool
 }
 
 func (a *Adaptor) ConvertGeminiRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeminiChatRequest) (any, error) {
@@ -67,15 +71,80 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
-	if info.RelayMode == constant.RelayModeImagesEdits {
-		return nil, errors.New("Gemini image editing is not supported by the images edits endpoint")
-	}
-
+	isEdit := info.RelayMode == constant.RelayModeImagesEdits
 	capability := imagecapability.DefaultCapability()
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(info.UpstreamModelName)), "imagen-") {
+	if imagecapability.IsImagenModel(info.UpstreamModelName) {
+		if isEdit {
+			return nil, types.NewErrorWithStatusCode(errors.New("Imagen models do not support this image editing endpoint"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		return convertImagenRequest(request, capability)
 	}
-	return convertNativeGeminiImageRequest(request, capability)
+	converted, err := convertNativeGeminiImageRequest(request, capability)
+	if err != nil || !isEdit {
+		return converted, err
+	}
+	if info.IsStream {
+		return nil, types.NewErrorWithStatusCode(errors.New("Gemini image editing requires a non-streaming request"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	parts, err := geminiImageEditParts(c.Request.MultipartForm)
+	if err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	converted.Contents[0].Parts = append(converted.Contents[0].Parts, parts...)
+	a.convertedImageEdit = true
+	return converted, nil
+}
+
+func geminiImageEditParts(form *multipart.Form) ([]dto.GeminiPart, error) {
+	if form == nil {
+		return nil, errors.New("Gemini image editing requires multipart image uploads")
+	}
+	if len(form.File["mask"]) > 0 || len(form.Value["mask"]) > 0 {
+		return nil, errors.New("This Gemini image editing endpoint does not support masks")
+	}
+	files := slices.Concat(form.File["image"], form.File["image[]"])
+	if len(files) == 0 {
+		return nil, errors.New("Gemini image editing requires at least one reference image")
+	}
+	parts := make([]dto.GeminiPart, 0, len(files))
+	for index, file := range files {
+		inlineData, err := encodeGeminiImageEditFile(file)
+		if err != nil {
+			return nil, fmt.Errorf("reference image %d: %w", index+1, err)
+		}
+		parts = append(parts, dto.GeminiPart{InlineData: inlineData})
+	}
+	return parts, nil
+}
+
+func encodeGeminiImageEditFile(header *multipart.FileHeader) (*dto.GeminiInlineData, error) {
+	file, err := header.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	reader := bufio.NewReader(file)
+	// The Playground sends its saved files as application/octet-stream.
+	prefix, err := reader.Peek(512)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	mimeType := http.DetectContentType(prefix)
+	switch mimeType {
+	case "image/png", "image/jpeg", "image/webp":
+	default:
+		return nil, errors.New("Gemini reference images must be PNG, JPEG, or WebP")
+	}
+	var encoded strings.Builder
+	encoded.Grow(base64.StdEncoding.EncodedLen(int(header.Size)))
+	encoder := base64.NewEncoder(base64.StdEncoding, &encoded)
+	if _, err := io.Copy(encoder, reader); err != nil {
+		return nil, err
+	}
+	if err := encoder.Close(); err != nil {
+		return nil, err
+	}
+	return &dto.GeminiInlineData{MimeType: mimeType, Data: encoded.String()}, nil
 }
 
 func convertImagenRequest(request dto.ImageRequest, capability imagecapability.Capability) (dto.GeminiImageRequest, error) {
@@ -201,7 +270,7 @@ func (a *Adaptor) OutboundImageCount(body []byte) (*uint, error) {
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
-
+	a.convertedImageEdit = false
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
@@ -234,6 +303,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 
 func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *relaycommon.RelayInfo) error {
 	channel.SetupApiRequestHeader(info, c, req)
+	if a.convertedImageEdit {
+		req.Set("Content-Type", gin.MIMEJSON)
+	}
 	req.Set("x-goog-api-key", info.ApiKey)
 	return nil
 }
@@ -347,8 +419,8 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		}
 	}
 
-	if info.RelayMode == constant.RelayModeImagesGenerations {
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(info.UpstreamModelName)), "imagen-") {
+	if info.RelayMode == constant.RelayModeImagesGenerations || info.RelayMode == constant.RelayModeImagesEdits {
+		if imagecapability.IsImagenModel(info.UpstreamModelName) {
 			return GeminiImageHandler(c, info, resp)
 		}
 		return GeminiNativeImageHandler(c, info, resp)

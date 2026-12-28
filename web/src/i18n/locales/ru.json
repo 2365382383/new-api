@@ -8175,7 +8175,7 @@
     "You are offline. Updates will be checked when you reconnect.": "Нет подключения к сети. Проверка обновлений возобновится после подключения.",
     "You are running the latest version ({{version}}).": "Вы используете последнюю версию ({{version}}).",
     "You can add models manually or try fetching again.": "Добавьте модели вручную или повторите запрос.",
-    "You can attach up to 4 reference images": "Можно прикрепить до 4 референсных изображений",
+    "You can attach up to {{max}} reference images": "Можно прикрепить до {{max}} референсных изображений",
     "You can close this tab once the binding completes or a success message appears in the original window.": "Вы можете закрыть эту вкладку, как только привязка завершится или в исходном окне появится сообщение об успехе.",
     "You can close this tab.": "Эту вкладку можно закрыть.",
     "You can create at most {{count}} access tokens": "Можно создать не более {{count}} токенов доступа",

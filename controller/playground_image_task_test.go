@@ -142,10 +142,8 @@ func TestCreatePlaygroundImageGenerationBatchRejectsCountAboveMaximum(t *testing
 	assert.Zero(t, taskCount)
 }
 
-func TestCreatePlaygroundImageEditBatchStoresReferenceOnce(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	db := setupPlaygroundImageControllerTestDB(t)
-	t.Setenv("PLAYGROUND_IMAGE_STORAGE_PATH", t.TempDir())
+func runPlaygroundImageEditBatchRequest(t *testing.T, referenceCount int) *httptest.ResponseRecorder {
+	t.Helper()
 
 	var imageBytes bytes.Buffer
 	referenceImage := image.NewRGBA(image.Rect(0, 0, 2, 2))
@@ -160,10 +158,12 @@ func TestCreatePlaygroundImageEditBatchStoresReferenceOnce(t *testing.T) {
 	require.NoError(t, writer.WriteField("group", "image"))
 	require.NoError(t, writer.WriteField("prompt", "edit this reference"))
 	require.NoError(t, writer.WriteField("n", "77"))
-	part, err := writer.CreateFormFile("image", "reference.png")
-	require.NoError(t, err)
-	_, err = part.Write(imageBytes.Bytes())
-	require.NoError(t, err)
+	for index := range referenceCount {
+		part, err := writer.CreateFormFile("image", fmt.Sprintf("reference-%d.png", index+1))
+		require.NoError(t, err)
+		_, err = part.Write(imageBytes.Bytes())
+		require.NoError(t, err)
+	}
 	require.NoError(t, writer.Close())
 
 	recorder := httptest.NewRecorder()
@@ -176,6 +176,15 @@ func TestCreatePlaygroundImageEditBatchStoresReferenceOnce(t *testing.T) {
 	)
 	context.Request.Header.Set("Content-Type", writer.FormDataContentType())
 	CreatePlaygroundImageEditBatch(context)
+	return recorder
+}
+
+func TestCreatePlaygroundImageEditBatchStoresAndForwardsTenReferences(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupPlaygroundImageControllerTestDB(t)
+	t.Setenv("PLAYGROUND_IMAGE_STORAGE_PATH", t.TempDir())
+
+	recorder := runPlaygroundImageEditBatchRequest(t, 10)
 	require.Equal(t, http.StatusAccepted, recorder.Code, recorder.Body.String())
 
 	var batch model.PlaygroundImageBatch
@@ -183,10 +192,12 @@ func TestCreatePlaygroundImageEditBatchStoresReferenceOnce(t *testing.T) {
 	assert.Equal(t, 3, batch.TaskCount)
 	var references []service.PlaygroundImageReferenceFile
 	require.NoError(t, common.Unmarshal([]byte(batch.ReferenceFiles), &references))
-	require.Len(t, references, 1)
-	file, err := service.OpenPlaygroundImageStoredFile(references[0].Path)
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
+	require.Len(t, references, 10)
+	for _, reference := range references {
+		file, err := service.OpenPlaygroundImageStoredFile(reference.Path)
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+	}
 
 	var payload service.PlaygroundImageEditPayload
 	require.NoError(t, common.Unmarshal([]byte(batch.RequestPayload), &payload))
@@ -203,10 +214,24 @@ func TestCreatePlaygroundImageEditBatchStoresReferenceOnce(t *testing.T) {
 	})
 	assert.Equal(t, "gpt-image-2", relayRequest.FormValue("model"))
 	assert.Equal(t, "1", relayRequest.FormValue("n"))
-	require.Len(t, relayRequest.MultipartForm.File["image"], 1)
+	require.Len(t, relayRequest.MultipartForm.File["image"], 10)
 	var taskCount int64
 	require.NoError(t, db.Model(&model.PlaygroundImageTask{}).Where("batch_record_id = ?", batch.ID).Count(&taskCount).Error)
 	assert.EqualValues(t, 3, taskCount)
+}
+
+func TestCreatePlaygroundImageEditBatchRejectsElevenReferences(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupPlaygroundImageControllerTestDB(t)
+	t.Setenv("PLAYGROUND_IMAGE_STORAGE_PATH", t.TempDir())
+
+	recorder := runPlaygroundImageEditBatchRequest(t, 11)
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "image edits require 1 to 10 reference images")
+
+	var batchCount int64
+	require.NoError(t, db.Model(&model.PlaygroundImageBatch{}).Count(&batchCount).Error)
+	assert.Zero(t, batchCount)
 }
 
 func TestDeletePlaygroundImageTaskHardDeletesCompletedResult(t *testing.T) {
