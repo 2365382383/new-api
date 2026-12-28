@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 
 import { canvasRequest } from "./bridge";
 import { resolveModelRequestConfig, type AiConfig } from "./config";
+import i18n from "../i18n";
 import { inferVideoRatio } from "../lib/media-size";
 
-export type VideoInputRule = { max_items: number; min_items?: number; sources?: string[]; media_types?: string[]; max_bytes?: number };
-export type VideoParameter = { values?: (string | number | boolean)[]; range?: { min: number; max: number; step?: number } };
+export type VideoInputRule = { max_items?: number; min_items?: number; sources?: string[]; media_types?: string[]; max_bytes?: number };
+type VideoValue = string | number | boolean;
+export type VideoParameter = { values?: VideoValue[]; range?: { min: number; max: number; step?: number } };
 export type VideoOperation = {
     inputs?: Record<string, VideoInputRule>;
     parameters?: Record<string, VideoParameter>;
@@ -17,9 +19,9 @@ export type VideoModelCapability = {
 
 export async function getVideoCapability(model: string, group: string, signal?: AbortSignal): Promise<VideoModelCapability> {
     const response = await canvasRequest("models.video-capability", { model, group }, signal);
-    if (!response.ok) throw new Error("Could not load video model capabilities");
+    if (!response.ok) throw new Error(i18n.t("videoWorkbench.capabilityLookupFailed"));
     const result: { capabilities?: { video?: VideoModelCapability } } = await response.json();
-    if (!result.capabilities?.video) throw new Error("Could not load video model capabilities");
+    if (!result.capabilities?.video) throw new Error(i18n.t("videoWorkbench.capabilityLookupFailed"));
     return result.capabilities.video;
 }
 
@@ -65,15 +67,46 @@ export function videoRatio(value: string) {
     return ratio === "auto" ? "16:9" : ratio;
 }
 
-export function allowedVideoValue(parameter: VideoParameter | undefined, value: string | number | boolean) {
-    if (parameter?.values?.length) {
-        return parameter.values.find((option) => String(option).toLowerCase() === String(value).toLowerCase()) ?? parameter.values[0];
-    }
-    if (parameter?.range) {
+export const videoSettingsParameters = [
+    { field: "duration", setting: "videoSeconds", label: "settingsPanels.video.seconds" },
+    { field: "resolution", setting: "vquality", label: "settingsPanels.video.resolution" },
+    { field: "aspect_ratio", setting: "size", label: "settingsPanels.video.ratio" },
+    { field: "generate_audio", setting: "videoGenerateAudio", label: "settingsPanels.video.generateAudio" },
+    { field: "watermark", setting: "videoWatermark", label: "settingsPanels.video.watermark" },
+] as const;
+
+export function videoParameterValues(config: AiConfig) {
+    return {
+        duration: Number(config.videoSeconds),
+        resolution: videoResolution(config.vquality || "720"),
+        aspect_ratio: videoRatio(config.size),
+        generate_audio: config.videoGenerateAudio !== "false",
+        watermark: config.videoWatermark === "true",
+    };
+}
+
+export function declaredVideoValue(parameter: VideoParameter, value: VideoValue): VideoValue | undefined {
+    if (parameter.range) {
         const { min, max, step = 1 } = parameter.range;
-        const n = Number(value);
-        if (!Number.isInteger(n) || n < min || n > max || (n - min) % (step || 1) !== 0) return min;
-        return n;
+        if (typeof value === "number" && Number.isInteger(value) && value >= min && value <= max && (value - min) % (step || 1) === 0) {
+            return value;
+        }
+        return undefined;
     }
-    return value;
+    return parameter.values?.find((option) => option === value ||
+        (typeof option === "string" && typeof value === "string" && option.toLowerCase() === value.toLowerCase()));
+}
+
+export function invalidVideoSetting(config: AiConfig, capability?: VideoModelCapability) {
+    const parameters = capability?.configuration?.operations.generate?.parameters;
+    if (capability?.source !== "model" || !parameters) return undefined;
+    const values = videoParameterValues(config);
+    return videoSettingsParameters.find(({ field }) => {
+        const parameter = parameters[field];
+        return parameter && declaredVideoValue(parameter, values[field]) === undefined;
+    });
+}
+
+export function usesVideoFrames(inputs: Record<string, VideoInputRule>, mode: string) {
+    return Boolean(inputs.first_frame && (mode !== "reference" || (!inputs.reference_image && !inputs.input_reference)));
 }

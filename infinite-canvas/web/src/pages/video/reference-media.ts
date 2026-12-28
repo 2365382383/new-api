@@ -1,6 +1,6 @@
 import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
-import type { VideoInputRule, VideoModelCapability } from "@/embedded/video-model";
+import { usesVideoFrames, type VideoInputRule, type VideoModelCapability } from "@/embedded/video-model";
 
 export type VideoStudioReference = (ReferenceImage & { kind?: "image"; bytes?: number }) |
     (ReferenceVideo & { kind: "video" }) | (ReferenceAudio & { kind: "audio"; bytes?: number });
@@ -12,12 +12,13 @@ export function referenceRules(capability: VideoModelCapability | undefined, mod
         image: [{ max_items: 7 }], video: [{ max_items: 7 }], audio: [{ max_items: 7 }],
     };
     const inputs = capability.configuration?.operations.generate?.inputs ?? {};
-    const frames = !!inputs.first_frame && (mode !== "reference" || (!inputs.reference_image && !inputs.input_reference));
+    const frames = usesVideoFrames(inputs, mode);
+    const single = (rule: VideoInputRule | undefined) => rule && { ...rule, max_items: 1 };
     const usable = (rule: VideoInputRule | undefined, kind: VideoReferenceKind): rule is VideoInputRule => Boolean(rule && (
         !rule.sources?.length || rule.sources.includes("url") || rule.sources.includes("file") || (kind === "image" && rule.sources.includes("data_url"))
     ));
     return {
-        image: (frames ? [inputs.first_frame, inputs.last_frame] : [inputs.reference_image ?? inputs.input_reference]).filter((rule) => usable(rule, "image")),
+        image: (frames ? [single(inputs.first_frame), single(inputs.last_frame)] : [inputs.reference_image ?? single(inputs.input_reference)]).filter((rule) => usable(rule, "image")),
         video: [inputs.reference_video].filter((rule) => usable(rule, "video")),
         audio: [inputs.reference_audio].filter((rule) => usable(rule, "audio")),
     };
@@ -25,7 +26,7 @@ export function referenceRules(capability: VideoModelCapability | undefined, mod
 
 export function fitsReferenceRules(reference: { type: string; bytes?: number }, index: number, rules: VideoInputRule[]) {
     for (const rule of rules) {
-        if (index >= rule.max_items) {
+        if (rule.max_items !== undefined && index >= rule.max_items) {
             index -= rule.max_items;
             continue;
         }

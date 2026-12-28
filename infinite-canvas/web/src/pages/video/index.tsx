@@ -21,7 +21,7 @@ import { boolConfig, modelOptionLabel, useConfigStore, useEffectiveConfig, type 
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { ReferenceImage } from "@/types/image";
 import i18n from "@/i18n";
-import { useVideoCapability, videoResolution, type VideoModelCapability } from "@/embedded/video-model";
+import { invalidVideoSetting, useVideoCapability, videoResolution, type VideoModelCapability } from "@/embedded/video-model";
 import { fitsReferenceRules, identifyVideoReference, referenceRules, videoReferenceAccept, type VideoReferenceKind, type VideoStudioReference } from "./reference-media";
 import { getDeletableVideoLogIds } from "./log-selection";
 
@@ -114,13 +114,14 @@ export default function VideoPage() {
     const mediaRules = referenceRules(capability, effectiveConfig.videoMode);
     const uploadKinds = (Object.keys(mediaRules) as VideoReferenceKind[]).filter((kind) => mediaRules[kind].length > 0);
     const invalidCapability = capability?.source === "invalid" || (capability?.source === "model" && !capability.configuration?.operations.generate);
+    const invalidSetting = invalidVideoSetting(effectiveConfig, capability);
     const canUpload = !capabilityLoading && !capabilityFailed && !invalidCapability && uploadKinds.length > 0;
     const counts = { image: 0, video: 0, audio: 0 };
     const referencesFit = references.every((item) => {
         const kind = item.kind ?? "image";
         return fitsReferenceRules(item, counts[kind]++, mediaRules[kind]);
     });
-    const canGenerate = Boolean(prompt.trim()) && previewStatus === "idle" && referencesFit && !uploading && !capabilityLoading && !capabilityFailed && !invalidCapability;
+    const canGenerate = Boolean(prompt.trim()) && previewStatus === "idle" && referencesFit && !uploading && !capabilityLoading && !capabilityFailed && !invalidCapability && !invalidSetting;
     const deletableSelectedLogCount = getDeletableVideoLogIds(logs, selectedLogIds).length;
 
     useEffect(() => {
@@ -269,6 +270,10 @@ export default function VideoPage() {
 
     const buildRequestSnapshot = () => {
         if (previewStatus !== "idle" || capabilityLoading || capabilityFailed || invalidCapability || uploading) return null;
+        if (invalidSetting) {
+            message.warning(t("videoWorkbench.reselectParameter", { parameter: t(invalidSetting.label) }));
+            return null;
+        }
         if (!referencesFit) {
             message.warning(t("videoWorkbench.unsupportedFiles"));
             return null;
@@ -320,7 +325,8 @@ export default function VideoPage() {
             }
             setReferences((value) => [...value, { kind: "video", id: nanoid(), name: payload.title, type, url: payload.url, storageKey: payload.storageKey, bytes: payload.bytes }]);
         } else {
-            if (!canUpload || uploading || references.filter((item) => !item.kind || item.kind === "image").length >= mediaRules.image.reduce((limit, rule) => limit + rule.max_items, 0)) {
+            const imageLimit = mediaRules.image.reduce((limit, rule) => limit + (rule.max_items ?? Infinity), 0);
+            if (!canUpload || uploading || references.filter((item) => !item.kind || item.kind === "image").length >= imageLimit) {
                 message.warning(t("videoWorkbench.unsupportedFiles"));
                 return;
             }
@@ -567,7 +573,7 @@ export default function VideoPage() {
                                     ))}
                                     {!references.length ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{referenceDragTarget ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noImages")}</div> : null}
                                 </div>
-                                {!referencesFit || capabilityFailed || invalidCapability ? <p role="status" className="mt-2 text-sm text-stone-500">{t(capabilityFailed || invalidCapability ? "videoWorkbench.capabilityLookupFailed" : "videoWorkbench.unsupportedFiles")}</p> : null}
+                                {!referencesFit && !capabilityLoading && !capabilityFailed && !invalidCapability && <p role="status" className="mt-2 text-sm text-stone-500">{t("videoWorkbench.unsupportedFiles")}</p>}
                             </div>
 
                             <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-sm dark:border-stone-800 dark:bg-stone-900 sm:hidden">
@@ -579,8 +585,12 @@ export default function VideoPage() {
                                 </Button>
                             </div>
 
+                            {invalidSetting && <p role="status" className="text-sm sm:hidden">{t("videoWorkbench.reselectParameter", { parameter: t(invalidSetting.label) })}</p>}
+                            {(capabilityFailed || invalidCapability) && <p role="status" className="text-sm sm:hidden">{t("videoWorkbench.capabilityLookupFailed")}</p>}
+
                             <div className="hidden gap-4 sm:grid sm:grid-cols-2">
-                                <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} capability={capability} />
+                                <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog}
+                                    capability={capability} capabilityLoading={capabilityLoading} capabilityFailed={capabilityFailed} />
                             </div>
                         </div>
 
@@ -631,7 +641,8 @@ export default function VideoPage() {
             </Drawer>
             <Drawer title={t("workbench.settings")} placement="bottom" height="82vh" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
                 <div className="grid grid-cols-2 gap-3 pb-4">
-                    <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} capability={capability} />
+                    <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog}
+                        capability={capability} capabilityLoading={capabilityLoading} capabilityFailed={capabilityFailed} />
                 </div>
             </Drawer>
             {promptDialogOpen ? <Suspense fallback={null}><PromptSelectDialog open onOpenChange={setPromptDialogOpen} onSelect={setPrompt} /></Suspense> : null}
@@ -643,7 +654,15 @@ export default function VideoPage() {
     );
 }
 
-function GenerationSettings({ config, model, updateConfig, openConfigDialog, capability }: { config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void; capability?: VideoModelCapability }) {
+function GenerationSettings({ config, model, updateConfig, openConfigDialog, capability, capabilityLoading, capabilityFailed }: {
+    config: AiConfig;
+    model: string;
+    updateConfig: UpdateAiConfig;
+    openConfigDialog: (shouldPromptContinue?: boolean) => void;
+    capability?: VideoModelCapability;
+    capabilityLoading: boolean;
+    capabilityFailed: boolean;
+}) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const { t } = useTranslation();
 
@@ -654,7 +673,8 @@ function GenerationSettings({ config, model, updateConfig, openConfigDialog, cap
                 <ModelPicker config={config} value={model} onChange={(value) => updateConfig("videoModel", value)} capability="video" fullWidth onMissingConfig={() => openConfigDialog(false)} />
             </label>
             <div className="col-span-2">
-                <VideoSettingsPanel config={{ ...config, model }} capability={capability} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-4" />
+                <VideoSettingsPanel config={{ ...config, model }} capability={capability} capabilityLoading={capabilityLoading} capabilityFailed={capabilityFailed}
+                    onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-4" />
             </div>
         </>
     );

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -27,7 +26,7 @@ type Operation struct {
 
 type Input struct {
 	MinItems   int      `json:"min_items,omitempty"`
-	MaxItems   int      `json:"max_items"`
+	MaxItems   *int     `json:"max_items,omitempty"`
 	Sources    []string `json:"sources,omitempty"`
 	MediaTypes []string `json:"media_types,omitempty"`
 	MaxBytes   int64    `json:"max_bytes,omitempty"`
@@ -98,7 +97,8 @@ func (o Operation) validate() error {
 		case "input_reference", "first_frame", "last_frame", "previous_video":
 			limit = 1
 		}
-		if input.MaxItems < 1 || input.MaxItems > limit || input.MinItems < 0 || input.MinItems > input.MaxItems || input.MaxBytes < 0 {
+		if input.MinItems < 0 || input.MinItems > limit || input.MaxBytes < 0 ||
+			(input.MaxItems != nil && (*input.MaxItems < max(1, input.MinItems) || *input.MaxItems > limit)) {
 			return fmt.Errorf("invalid limits for input %s", role)
 		}
 		for _, source := range input.Sources {
@@ -118,7 +118,7 @@ func (o Operation) validate() error {
 		}
 	}
 	for _, format := range o.OutputFormats {
-		if _, err := parameterValue("output_format", format, false); err != nil {
+		if _, err := parameterValue("output_format", format); err != nil {
 			return err
 		}
 	}
@@ -157,7 +157,7 @@ func (p Parameter) validate(name string) error {
 			return fmt.Errorf("invalid range for parameter %s", name)
 		}
 		for _, bound := range []int64{*p.Range.Min, *p.Range.Max} {
-			if _, err := parameterValue(name, bound, false); err != nil {
+			if _, err := parameterValue(name, bound); err != nil {
 				return err
 			}
 		}
@@ -203,10 +203,10 @@ func rawParameterValue(name string, raw common.RawMessage) (any, error) {
 	if err := common.Unmarshal(raw, &value); err != nil {
 		return nil, err
 	}
-	return parameterValue(name, value, false)
+	return parameterValue(name, value)
 }
 
-func parameterValue(name string, value any, fromForm bool) (any, error) {
+func parameterValue(name string, value any) (any, error) {
 	switch parameterTypes[name] {
 	case "string":
 		if v, ok := value.(string); ok && strings.TrimSpace(v) == v && v != "" && len(v) <= 64 {
@@ -216,14 +216,9 @@ func parameterValue(name string, value any, fromForm bool) (any, error) {
 		if v, ok := value.(bool); ok {
 			return v, nil
 		}
-		if fromForm {
-			if value == "true" || value == "false" {
-				return value == "true", nil
-			}
-		}
 	case "integer":
 		const maxSafeInteger = 1<<53 - 1
-		n, ok := integer(value, fromForm)
+		n, ok := integer(value)
 		if ok && n >= -maxSafeInteger && n <= maxSafeInteger {
 			if name != "duration" || n == -1 || (n >= 1 && n <= constant.MaxTaskDurationSeconds) {
 				return n, nil
@@ -233,10 +228,8 @@ func parameterValue(name string, value any, fromForm bool) (any, error) {
 	return nil, fmt.Errorf("invalid value for %s", name)
 }
 
-func integer(value any, fromForm bool) (int64, bool) {
+func integer(value any) (int64, bool) {
 	switch v := value.(type) {
-	case int:
-		return int64(v), true
 	case int64:
 		return v, true
 	case float64:
@@ -246,11 +239,6 @@ func integer(value any, fromForm bool) (int64, bool) {
 	case json.Number:
 		n, err := v.Int64()
 		return n, err == nil
-	case string:
-		if fromForm {
-			n, err := strconv.ParseInt(v, 10, 64)
-			return n, err == nil
-		}
 	}
 	return 0, false
 }

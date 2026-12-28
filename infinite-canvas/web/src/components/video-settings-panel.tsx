@@ -25,6 +25,8 @@ export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MA
 
 export type VideoSettingsPanelProps = {
     capability?: VideoModelCapability;
+    capabilityLoading?: boolean;
+    capabilityFailed?: boolean;
     config: AiConfig;
     onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
     theme: CanvasTheme;

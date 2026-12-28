@@ -254,32 +254,37 @@ func newTaskSubmitContext(t *testing.T, originalModel, mapping string) (*gin.Con
 	return c, &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
 }
 
-func TestRelayTaskSubmitValidatesVideoCapabilityOfPublicModel(t *testing.T) {
+func TestRelayTaskSubmitLeavesVideoValidationToThePlugin(t *testing.T) {
 	const publicModel = "public-video"
-	const video = `{"video":{"operations":{"generate":{"inputs":{"first_frame":{"max_items":1},"reference_video":{"max_items":1}},"parameters":{"duration":{"values":[8]},"generate_audio":{"values":[false]}},"rules":[{"when_inputs":["first_frame"],"forbid_inputs":["reference_video"]}]}}}}`
+	const video = `{"video":{"operations":{"generate":{"inputs":{"input_reference":{"max_items":1,"sources":["url"]}},"parameters":{"duration":{"range":{"min":4,"max":15}},"resolution":{"required":true,"values":["720p"]}}}}}}`
+	plugin := strings.Replace(mappingOrderSubmitPlugin, "export function buildSubmitRequest(ctx) {", `export function buildSubmitRequest(ctx) {
+  const request = ctx.requestBody;
+  if (request.size !== "1280x720" || request.input_reference !== "asset://ast-fixture") throw new Error("fixture requires size and an asset ID");
+  if (request.duration > 15) throw new Error("duration exceeds 15 seconds");
+`, 1)
 	for _, test := range []struct {
-		name, body, message string
+		name, capabilities, errorCode string
+		duration                      int
 	}{
-		{"supported parameters", `{"duration":8,"generate_audio":false}`, ""},
-		{"duration outside declaration", `{"duration":6}`, "unsupported value for duration"},
-		{"unsupported media combination", `{"first_frame_image_url":"https://media.example/first.png","reference_video_urls":["https://media.example/ref.mp4"]}`, "does not allow reference_video"},
+		{"size and asset ID without declaration", "", "model_price_error", 6},
+		{"size and asset ID with declaration", video, "model_price_error", 6},
+		{"plugin rejects unsupported duration", video, "plugin_request_invalid", 20},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx, info := newTaskSubmitContext(t, publicModel, `{"public-video":"declared-model"}`)
-			require.NoError(t, model.DB.Create(&model.Model{ModelName: publicModel, Capabilities: video}).Error)
-			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(test.body))
+			require.NoError(t, model.DB.Create(&model.Model{ModelName: publicModel, Capabilities: test.capabilities}).Error)
+			body := map[string]any{"model": publicModel, "prompt": "p", "size": "1280x720", "input_reference": "asset://ast-fixture", "duration": test.duration}
+			encoded, err := common.Marshal(body)
+			require.NoError(t, err)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(string(encoded)))
 			ctx.Request.Header.Set("Content-Type", "application/json")
-			pinMappingOrderPlugin(t, ctx, mappingOrderSubmitPlugin)
+			ctx.Set("task_request", body)
+			pinMappingOrderPlugin(t, ctx, plugin)
 			info.OriginModelName = publicModel
 			_, taskErr := RelayTaskSubmit(ctx, info)
 			require.NotNil(t, taskErr)
-			if test.message == "" {
-				assert.Equal(t, "model_price_error", taskErr.Code)
-			} else {
-				assert.Equal(t, "video_capability_validation_failed", taskErr.Code)
-				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
-				assert.Contains(t, taskErr.Error.Error(), test.message)
-			}
+			assert.Equal(t, test.errorCode, taskErr.Code)
+			assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
 		})
 	}
 }

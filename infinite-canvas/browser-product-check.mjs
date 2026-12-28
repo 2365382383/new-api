@@ -97,7 +97,11 @@ const server = http.createServer(async (request, response) => {
         source: "model",
         configuration: { operations: { generate: {
           inputs: { input_reference: { max_items: 1, sources: [model === "H3" ? "url" : "file"] } },
-          parameters: { duration: { values: [4] }, resolution: { values: ["720p"] }, aspect_ratio: { values: ["16:9"] } },
+          parameters: {
+            duration: model === "H3" ? { range: { min: 4, max: 15 } } : { values: [4, 8, 12] },
+            resolution: { values: ["720p"] },
+            aspect_ratio: { values: ["16:9"] },
+          },
         } } },
       };
       send(response, 200, { capabilities: { video } });
@@ -373,19 +377,34 @@ try {
   assert.equal(await videoPrompt.inputValue(), "视频请求契约验证");
   await frame.locator(".canvas-model-picker-text").last().click();
   await frame.getByText("H3", { exact: true }).last().click();
-  await frame.getByRole("button", { name: "开始生成", exact: true }).click();
+  const videoGenerate = frame.getByRole("button", { name: "开始生成", exact: true });
+  const videoDuration = frame.getByRole("spinbutton", { name: "秒数", exact: true });
+  const videoRatio = frame.getByRole("combobox", { name: "比例", exact: true });
+  await videoDuration.fill("4");
+  await videoDuration.press("Tab");
+  await videoRatio.click();
+  await videoRatio.press("Enter");
+  await videoGenerate.click();
   await frame.getByText("Fixture video stops after checking request fields", { exact: true }).first().waitFor();
   assert.equal(videoRequests, 1);
   await frame.locator('input[type="file"]').first().setInputFiles({ name: "ref.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
   await frame.getByRole("img", { name: "ref.png", exact: true }).waitFor();
-  await frame.getByRole("button", { name: "开始生成", exact: true }).click();
+  await videoGenerate.click();
   await frame.getByText("Fixture video stops after checking request fields", { exact: true }).first().waitFor();
   assert.equal(videoRequests, 2);
   assert.equal(publishedAssetRequests, 1);
+  await videoDuration.fill("13");
+  await videoDuration.press("Tab");
   await frame.locator(".canvas-model-picker-text").last().click();
   await frame.getByText("video-sora", { exact: true }).last().click();
   assert.equal(await videoPrompt.inputValue(), "视频请求契约验证", "the video prompt must survive reference upload");
-  await frame.getByRole("button", { name: "开始生成", exact: true }).click();
+  await frame.getByText("请重新选择此模型支持的秒数", { exact: true }).filter({ visible: true }).waitFor();
+  assert.equal(await videoGenerate.isDisabled(), true);
+  assert.equal(videoRequests, 2, "switching models must not substitute a duration");
+  const durationChoices = frame.getByRole("combobox", { name: "秒数", exact: true });
+  await durationChoices.click();
+  await durationChoices.press("Enter");
+  await videoGenerate.click();
   await frame.getByText("Fixture video stops after checking request fields", { exact: true }).first().waitFor();
   assert.equal(videoRequests, 3);
   assert.deepEqual(errors, []);

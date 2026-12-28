@@ -297,15 +297,6 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapperLocal(err, "model_mapping_failed", http.StatusBadRequest)
 		}
 	}
-	if status, err := middleware.ValidateModelVideoRequest(c, info.OriginModelName); err != nil {
-		if status == http.StatusServiceUnavailable {
-			logger.LogError(c, "video model capability lookup failed: "+err.Error())
-			err = errors.New("video model capabilities are unavailable")
-		}
-		taskErr := service.TaskErrorWrapperLocal(err, "video_capability_validation_failed", status)
-		taskErr.NoRetry = true
-		return nil, taskErr
-	}
 	if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
 		return nil, taskErr
 	}

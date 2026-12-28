@@ -499,7 +499,7 @@ export function parseTaskResult() { return {}; }
 
 			t.Run("capability_modules_save_independently", func(t *testing.T) {
 				const image = `{"image":{"size_mode":"none","max_images":1}}`
-				const video = `{"operations":{"generate":{"parameters":{"duration":{"values":[8]}},"output_formats":["mp4"]}}}`
+				const video = `{"operations":{"generate":{"inputs":{"reference_video":{"sources":["url"]}},"parameters":{"duration":{"values":[8]}},"output_formats":["mp4"]}}}`
 				metadata := model.Model{ModelName: "image-and-video", Capabilities: image, Status: 1}
 				require.NoError(t, metadata.Insert())
 				payload := gin.H{"id": metadata.Id, "model_name": metadata.ModelName, "status": 1, "capabilities_base": image, "capabilities_patch": gin.H{"video": common.RawMessage(video)}}
@@ -509,6 +509,10 @@ export function parseTaskResult() { return {}; }
 				require.NoError(t, db.First(&saved, metadata.Id).Error)
 				assert.Contains(t, saved.Capabilities, `"image"`)
 				assert.Contains(t, saved.Capabilities, `"video"`)
+				capability, err := saved.ConfiguredVideoCapability()
+				require.NoError(t, err)
+				require.Contains(t, capability.Operations["generate"].Inputs, "reference_video")
+				assert.Nil(t, capability.Operations["generate"].Inputs["reference_video"].MaxItems)
 				stale := modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", payload, nil)
 				assert.Equal(t, http.StatusConflict, stale.Code)
 				reset := modelManagementRequest(t, UpdateModelMeta, http.MethodPut, "/api/models/", gin.H{"id": metadata.Id, "model_name": metadata.ModelName, "status": 1, "capabilities": ""}, nil)

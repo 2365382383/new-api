@@ -214,7 +214,10 @@ export default {
         source: "Video Studio",
         empty: "No video generated yet",
         removeReference: "Remove reference {{name}}",
+        capabilityLoading: "Loading video model capabilities…",
         capabilityLookupFailed: "Could not load this model’s video capabilities. Reselect the model to try again.",
+        generationUnsupported: "This model does not support video generation.",
+        reselectParameter: "Select a supported value for {{parameter}}.",
     },
     canvas: {
         defaultTitle: "Infinite Canvas {{count}}",

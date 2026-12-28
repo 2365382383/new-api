@@ -6,7 +6,7 @@ import type { ReferenceImage } from "../types/image";
 import type { ReferenceAudio, ReferenceVideo } from "../types/media";
 import i18n from "./messages";
 import { canvasData } from "./bridge";
-import { allowedVideoValue, videoRatio, videoResolution, type VideoInputRule, type VideoModelCapability } from "./video-model";
+import { declaredVideoValue, usesVideoFrames, videoParameterValues, videoSettingsParameters, type VideoInputRule, type VideoModelCapability } from "./video-model";
 
 type RequestMedia = ReferenceImage | ReferenceVideo | ReferenceAudio;
 type MediaKind = "image" | "video" | "audio";
@@ -40,25 +40,26 @@ export async function canvasVideoBody(config: AiConfig, prompt: string, referenc
     const capability = options?.capability;
     const configured = capability?.source === "model";
     const operation = capability?.configuration?.operations.generate;
-    if (capability?.source === "invalid" || (configured && !operation)) throw new Error(i18n.t("embedded.videoUnsupported"));
+    if (capability?.source === "invalid") throw new Error(i18n.t("videoWorkbench.capabilityLookupFailed"));
+    if (configured && !operation) throw new Error(i18n.t("videoWorkbench.generationUnsupported"));
     const inputs = operation?.inputs ?? {};
     const parameters = operation?.parameters ?? {};
     const payload: Record<string, string | number | boolean> = { model: config.model, prompt };
-    const selected = {
-        duration: Number(config.videoSeconds),
-        resolution: videoResolution(config.vquality || "720"),
-        aspect_ratio: videoRatio(config.size),
-        generate_audio: config.videoGenerateAudio !== "false",
-        watermark: config.videoWatermark === "true",
-    };
-    for (const field of ["duration", "resolution", "aspect_ratio", "generate_audio", "watermark"] as const) {
-        if (configured ? !!parameters[field] : field !== "generate_audio" && field !== "watermark") {
-            const value = allowedVideoValue(parameters[field], selected[field]);
-            if (field === "duration" && (typeof value !== "number" || !Number.isInteger(value) || value > 3600 || (value < 1 && value !== -1))) {
-                throw new Error(i18n.t("apiErrors.videoTaskCreateFailed"));
-            }
+    const selected = videoParameterValues(config);
+    if (configured) {
+        for (const { field, label } of videoSettingsParameters) {
+            const parameter = parameters[field];
+            if (!parameter) continue;
+            const value = declaredVideoValue(parameter, selected[field]);
+            if (value === undefined) throw new Error(i18n.t("videoWorkbench.reselectParameter", { parameter: i18n.t(label) }));
             payload[field] = value;
         }
+    } else {
+        const { duration, resolution, aspect_ratio } = selected;
+        if (!Number.isInteger(duration) || duration > 3600 || (duration < 1 && duration !== -1)) {
+            throw new Error(i18n.t("videoWorkbench.reselectParameter", { parameter: i18n.t("settingsPanels.video.seconds") }));
+        }
+        Object.assign(payload, { duration, resolution, aspect_ratio });
     }
 
     const media: Array<{ key: string; role: string; kind: MediaKind; items: RequestMedia[]; list?: boolean }> = [
@@ -66,7 +67,7 @@ export async function canvasVideoBody(config: AiConfig, prompt: string, referenc
         { key: "reference_audio_urls", role: "reference_audio", kind: "audio", items: options?.audios || [], list: true },
     ];
     if (references.length > 0) {
-        const frames = configured && !!inputs.first_frame && (config.videoMode !== "reference" || (!inputs.reference_image && !inputs.input_reference));
+        const frames = configured && usesVideoFrames(inputs, config.videoMode);
         if (frames) {
             if (references.length > 2) throw new Error(i18n.t("embedded.videoFramesLimit"));
             media.push(
@@ -83,7 +84,9 @@ export async function canvasVideoBody(config: AiConfig, prompt: string, referenc
     const used = media.filter((part) => part.items.length > 0);
     for (const part of used) {
         const rule = inputs[part.role];
-        if (configured && (!rule || part.items.length > rule.max_items)) throw new Error(i18n.t("embedded.videoMediaUnsupported"));
+        if (configured && (!rule || (rule.max_items !== undefined && part.items.length > rule.max_items))) {
+            throw new Error(i18n.t("videoWorkbench.unsupportedFiles"));
+        }
     }
     const resolved = await Promise.all(used.map(async (part) => ({
         key: part.key,

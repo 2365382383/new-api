@@ -214,7 +214,10 @@ export default {
         source: "视频创作台",
         empty: "还没有生成视频",
         removeReference: "移除参考素材 {{name}}",
+        capabilityLoading: "正在读取视频模型能力…",
         capabilityLookupFailed: "无法读取此模型的视频能力，请重新选择模型后重试",
+        generationUnsupported: "此模型不支持视频生成",
+        reselectParameter: "请重新选择此模型支持的{{parameter}}",
     },
     canvas: {
         defaultTitle: "无限画布 {{count}}",

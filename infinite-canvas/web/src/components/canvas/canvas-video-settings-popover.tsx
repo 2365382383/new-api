@@ -4,6 +4,7 @@ import { Settings2 } from "lucide-react";
 import { Button } from "antd";
 
 import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import { useVideoCapability } from "@/embedded/video-model";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
@@ -75,6 +76,7 @@ function VideoSettingsPortal({
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
 }) {
+    const { capability, loading, failed } = useVideoCapability(config, config.model);
     const width = 356;
     const gap = 8;
     const margin = 12;
@@ -105,7 +107,8 @@ function VideoSettingsPortal({
             onMouseDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
         >
-            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-4" />
+            <VideoSettingsPanel config={config} capability={capability} capabilityLoading={loading} capabilityFailed={failed}
+                onConfigChange={onConfigChange} theme={theme} className="space-y-4" />
         </div>,
         document.body,
     );
