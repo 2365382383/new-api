@@ -154,6 +154,7 @@ func (s *Stream) HandleData(c *gin.Context, info *relaycommon.RelayInfo, data st
 		info.StreamStatus.MarkCompleted()
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
+		info.ClaudeSignature.NoteStreamReceipt(&claudeResponse)
 		FormatClaudeResponseInfo(&claudeResponse, nil, s.ClaudeResponseInfo)
 
 		if claudeResponse.Type == "message_start" {
@@ -467,6 +468,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 }
 
 func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, httpResp *http.Response, data []byte) *types.NewAPIError {
+	info.ClaudeSignature.NoteJSONReceipt()
 	var claudeResponse dto.ClaudeResponse
 	err := common.Unmarshal(data, &claudeResponse)
 	if err != nil {

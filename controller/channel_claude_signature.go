@@ -19,7 +19,7 @@ func ChannelClaudeSignatureCapture(c *gin.Context) {
 	}
 	if c.Request.Method == http.MethodPut {
 		var config model.ClaudeSignatureCapture
-		if err := c.ShouldBindJSON(&config); err != nil || config.BindingID <= 0 || config.Version <= 0 {
+		if err := c.ShouldBindJSON(&config); err != nil || config.BindingID <= 0 || config.Version <= 0 || config.CheckV2Freshness && !config.Recording {
 			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid signature capture configuration"})
 			return
 		}

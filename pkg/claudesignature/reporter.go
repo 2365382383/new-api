@@ -28,9 +28,10 @@ const (
 )
 
 type Batch struct {
-	ID         string      `json:"id"`
-	Signatures []Signature `json:"signatures"`
-	Counts     []Counts    `json:"counts"`
+	ID          string        `json:"id"`
+	Signatures  []Signature   `json:"signatures"`
+	Counts      []Counts      `json:"counts"`
+	V2Freshness []V2Freshness `json:"v2_freshness,omitempty"`
 }
 
 type Reporter struct {
@@ -90,6 +91,9 @@ func Shutdown(ctx context.Context) {
 
 func (e event) size() int64 {
 	if e.signature == nil {
+		if e.freshness != nil {
+			return int64(len(e.freshness.RequestID) + len(e.freshness.RequestedModel) + len(e.freshness.SignatureModel) + 32)
+		}
 		return 0
 	}
 	return int64(len(e.signature.Value) + len(e.signature.Model) + len(e.signature.RequestID))
@@ -149,6 +153,9 @@ func (r *Reporter) takeBatch() Batch {
 				result.Unsigned += next.counts.Unsigned
 				result.Interrupted += next.counts.Interrupted
 				counts[key] = result
+				if next.freshness != nil {
+					batch.V2Freshness = append(batch.V2Freshness, *next.freshness)
+				}
 			}
 		default:
 			size = batchBytes

@@ -3,6 +3,7 @@ package controller
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
 	"gorm.io/gorm"
 )
 
@@ -487,6 +489,19 @@ func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
 	}))
 	defer first.Close()
 	disconnected := make(chan struct{})
+	const fixtureSignedSeconds = 1766000000
+	encodedSignature := func(version uint64, signedModel string, timestamp uint64) string {
+		metadata := protowire.AppendString(protowire.AppendTag(nil, 6, protowire.BytesType), signedModel)
+		if timestamp > 0 {
+			metadata = protowire.AppendVarint(protowire.AppendTag(metadata, 21, protowire.VarintType), timestamp)
+		}
+		envelope := protowire.AppendBytes(protowire.AppendTag(nil, 1, protowire.BytesType), metadata)
+		outer := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), envelope)
+		outer = protowire.AppendVarint(protowire.AppendTag(outer, 1, protowire.VarintType), version)
+		return base64.StdEncoding.EncodeToString(outer)
+	}
+	streamValue := encodedSignature(2, modelName, fixtureSignedSeconds)
+	streamSplit := len(streamValue) / 2
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Stream    bool `json:"stream"`
@@ -497,19 +512,29 @@ func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
 		}
 		if !input.Stream {
 			block := `{"type":"text","text":"response"}`
-			if input.MaxTokens == 18 {
-				block += `,{"type":"thinking","signature":"V4:json"}`
+			reportedModel, value := modelName, ""
+			switch input.MaxTokens {
+			case 18:
+				value = encodedSignature(4, modelName, fixtureSignedSeconds)
+			case 19:
+				reportedModel = "claude-opus-5"
+				value = encodedSignature(2, reportedModel, fixtureSignedSeconds)
+			case 20:
+				value = encodedSignature(2, modelName, 0)
+			}
+			if value != "" {
+				block += fmt.Sprintf(`,{"type":"thinking","signature":%q}`, value)
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"id":"msg_fixture","type":"message","model":%q,"role":"assistant","content":[%s],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":2}}`, modelName, block)
+			_, _ = fmt.Fprintf(w, `{"id":"msg_fixture","type":"message","model":%q,"role":"assistant","content":[%s],"stop_reason":"end_turn","usage":{"input_tokens":2,"output_tokens":2}}`, reportedModel, block)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, payload := range []string{
 			`{"type":"message_start","message":{"id":"msg_fixture","model":"` + modelName + `","usage":{"input_tokens":2}}}`,
 			`{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
-			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"V2:part"}}`,
-			`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"-two"}}`,
+			fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, streamValue[:streamSplit]),
+			fmt.Sprintf(`{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":%q}}`, streamValue[streamSplit:]),
 			`{"type":"content_block_stop","index":0}`,
 		} {
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
@@ -529,7 +554,7 @@ func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
 		priority := int64(100 - index)
 		item := &model.Channel{Name: "signature-fixture", Type: constant.ChannelTypeSub2API, Key: "test-only", Status: common.ChannelStatusEnabled,
 			BaseURL: &upstream.URL, Models: modelName, Group: user.Group, Priority: &priority,
-			ClaudeSignatureCapture: model.ClaudeSignatureCapture{Recording: true, BindingID: int64(index + 1), Version: 1}}
+			ClaudeSignatureCapture: model.ClaudeSignatureCapture{Recording: true, CheckV2Freshness: true, BindingID: int64(index + 1), Version: 1}}
 		require.NoError(t, model.DB.Create(item).Error)
 		require.NoError(t, model.DB.Create(&model.Ability{ChannelId: item.Id, Group: user.Group, Model: modelName, Enabled: true, Priority: &priority}).Error)
 	}
@@ -543,11 +568,12 @@ func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
 	})
 	gateway := httptest.NewServer(engine)
 	defer gateway.Close()
-	var interruptedID string
+	requestIDs := map[int]string{}
+	startedAt := time.Now().UnixMilli()
 	for _, sample := range []struct {
 		tokens             int
 		stream, disconnect bool
-	}{{15, true, false}, {16, false, false}, {17, true, true}, {18, false, false}} {
+	}{{15, true, false}, {16, false, false}, {17, true, true}, {18, false, false}, {19, false, false}, {20, false, false}} {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		body := fmt.Sprintf(`{"model":%q,"stream":%t,"max_tokens":%d,"messages":[{"role":"user","content":"hello"}]}`, modelName, sample.stream, sample.tokens)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, gateway.URL+"/v1/messages", strings.NewReader(body))
@@ -559,8 +585,8 @@ func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
 		}
 		response, err := gateway.Client().Do(request)
 		require.NoError(t, err)
+		requestIDs[sample.tokens] = response.Header.Get(common.RequestIdKey)
 		if sample.disconnect {
-			interruptedID = response.Header.Get(common.RequestIdKey)
 			reader := bufio.NewReader(response.Body)
 			for {
 				line, err := reader.ReadString('\n')
@@ -581,9 +607,10 @@ func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
 	retried := false
 	var signed, unsigned, interrupted int64
 	var signedBlocks []claudesignature.Signature
+	freshness := map[string]claudesignature.V2Freshness{}
 	deadline := time.NewTimer(6 * time.Second)
 	defer deadline.Stop()
-	for signed+unsigned+interrupted < 4 || len(signedBlocks) < 3 || !retried {
+	for signed+unsigned+interrupted < 6 || len(signedBlocks) < 5 || !retried {
 		select {
 		case batch := <-batches:
 			if seen[batch.ID] {
@@ -598,22 +625,41 @@ func TestClaudeSignatureObservesFinalChannelAndDeliveredBlocks(t *testing.T) {
 				interrupted += count.Interrupted
 			}
 			signedBlocks = append(signedBlocks, batch.Signatures...)
+			for _, evidence := range batch.V2Freshness {
+				require.NotContains(t, freshness, evidence.RequestID)
+				freshness[evidence.RequestID] = evidence
+			}
 		case <-deadline.C:
 			t.Fatalf("timed out receiving signature stats: signed=%d unsigned=%d interrupted=%d blocks=%d", signed, unsigned, interrupted, len(signedBlocks))
 		}
 	}
-	assert.Equal(t, int32(4), firstAttempts.Load())
-	assert.Equal(t, int64(2), signed)
+	assert.Equal(t, int32(6), firstAttempts.Load())
+	assert.Equal(t, int64(4), signed)
 	assert.Equal(t, int64(1), unsigned)
 	assert.Equal(t, int64(1), interrupted)
-	require.Len(t, signedBlocks, 3)
+	require.Len(t, signedBlocks, 5)
 	interruptedBlock := false
 	for _, block := range signedBlocks {
 		assert.Equal(t, int64(2), block.ID)
-		if block.RequestID == interruptedID {
+		if block.RequestID == requestIDs[17] {
 			interruptedBlock = true
-			assert.Equal(t, "V2:part-two", block.Value)
+			assert.Equal(t, streamValue, block.Value)
 		}
 	}
 	assert.True(t, interruptedBlock, "a delivered block is retained when the client disconnects before message_stop")
+	require.Len(t, freshness, 3)
+	for _, sample := range []struct {
+		tokens         int
+		signatureModel string
+		signedAt       int64
+	}{{15, modelName, fixtureSignedSeconds * 1000}, {19, "claude-opus-5", fixtureSignedSeconds * 1000}, {20, modelName, 0}} {
+		evidence, exists := freshness[requestIDs[sample.tokens]]
+		require.True(t, exists, "expected the V2 result for request %d", sample.tokens)
+		assert.Equal(t, int64(2), evidence.ID)
+		assert.Equal(t, modelName, evidence.RequestedModel)
+		assert.Equal(t, sample.signatureModel, evidence.SignatureModel)
+		assert.Equal(t, sample.signedAt, evidence.SignedAtMS)
+		assert.GreaterOrEqual(t, evidence.ReceivedAtMS, startedAt)
+		assert.LessOrEqual(t, evidence.ReceivedAtMS, time.Now().UnixMilli())
+	}
 }

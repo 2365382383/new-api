@@ -37,6 +37,7 @@ type Counts struct {
 type event struct {
 	signature *Signature
 	counts    Counts
+	freshness *V2Freshness
 }
 
 type signatureBlock struct {
@@ -55,14 +56,19 @@ type Observation struct {
 	hasSignature bool
 	delivered    bool
 	stream       bool
+	freshness    *v2FreshnessObservation
 }
 
-func Observe(binding Binding, requestID, model string) *Observation {
+func Observe(binding Binding, requestID, requestedModel string, checkV2Freshness bool) *Observation {
 	reporter := defaultReporter.Load()
 	if reporter == nil || binding.ID <= 0 || requestID == "" {
 		return nil
 	}
-	return &Observation{reporter: reporter, binding: binding, requestID: requestID, model: model}
+	observation := &Observation{reporter: reporter, binding: binding, requestID: requestID, model: requestedModel}
+	if checkV2Freshness {
+		observation.freshness = newV2FreshnessObservation(requestedModel)
+	}
+	return observation
 }
 
 // ObserveStreamEvent runs after the native event was successfully forwarded.
@@ -92,10 +98,13 @@ func (o *Observation) ObserveStreamEvent(response *dto.ClaudeResponse) {
 			o.appendSignature(index, response.Delta.Signature)
 		}
 	case "content_block_stop":
+		receivedAt := o.takeBlockReceipt(index)
 		if block := o.blocks[index]; block != nil {
 			delete(o.blocks, index)
+			value := block.value.String()
+			o.observeV2Freshness(value, receivedAt)
 			if !block.oversized {
-				o.submitSignature(index, block.value.String())
+				o.submitSignature(index, value)
 			}
 		}
 	}
@@ -124,7 +133,11 @@ func (o *Observation) appendSignature(index int, fragment string) {
 	}
 	if len(fragment) > MaxSignatureBytes-block.value.Len() {
 		block.oversized = true
-		block.value.Reset()
+		if o.freshness == nil {
+			block.value.Reset()
+		} else {
+			block.value.WriteString(fragment[:MaxSignatureBytes-block.value.Len()])
+		}
 		o.reporter.recordGap(o.binding, 1, 0)
 		return
 	}
@@ -139,9 +152,14 @@ func (o *Observation) ObserveJSON(response *dto.ClaudeResponse) {
 	if response.Model != "" {
 		o.model = response.Model
 	}
+	var receivedAt int64
+	if o.freshness != nil {
+		receivedAt = o.freshness.jsonReceipt
+	}
 	for index, block := range response.Content {
 		if block.Type == "thinking" && block.Signature != "" {
 			o.hasSignature = true
+			o.observeV2Freshness(block.Signature, receivedAt)
 			o.submitSignature(index, block.Signature)
 		}
 	}
@@ -174,5 +192,9 @@ func (o *Observation) Finish(success bool, streamCompleted bool) {
 	default:
 		counts.Unsigned = 1
 	}
-	o.reporter.enqueue(event{counts: counts})
+	result := event{counts: counts}
+	if counts.Interrupted == 0 && o.freshness != nil {
+		result.freshness = o.freshness.evidence
+	}
+	o.reporter.enqueue(result)
 }

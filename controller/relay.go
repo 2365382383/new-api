@@ -248,7 +248,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				if capture.Recording {
 					relayInfo.ClaudeSignature = claudesignature.Observe(claudesignature.Binding{
 						ID: capture.BindingID, ChannelID: channel.Id, Version: capture.Version,
-					}, relayInfo.RequestId, relayInfo.OriginModelName)
+					}, relayInfo.RequestId, relayInfo.OriginModelName, capture.CheckV2Freshness)
 				}
 			}
 		}

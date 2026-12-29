@@ -200,11 +200,14 @@ func TestInferencePresetSettingsAndDatabaseRoundTrip(t *testing.T) {
 
 func TestClaudeSignatureCaptureChannelMigration(t *testing.T) {
 	type legacyChannel struct {
-		Id            int
-		Type          int
-		Key           string `gorm:"not null"`
-		Name          string
-		OtherSettings string `gorm:"column:settings"`
+		Id                 int
+		Type               int
+		Key                string `gorm:"not null"`
+		Name               string
+		OtherSettings      string `gorm:"column:settings"`
+		SignatureRecording bool   `gorm:"column:claude_signature_recording"`
+		SignatureBindingID int64  `gorm:"column:claude_signature_binding_id"`
+		SignatureVersion   int64  `gorm:"column:claude_signature_version"`
 	}
 	for _, dialect := range []struct {
 		name string
@@ -244,15 +247,22 @@ func TestClaudeSignatureCaptureChannelMigration(t *testing.T) {
 					if mode == "upgrade" {
 						table := db.Table(prefix + "channels")
 						require.NoError(t, table.AutoMigrate(&legacyChannel{}))
-						require.NoError(t, table.Create(&legacyChannel{Id: 7, Type: constant.ChannelTypeSub2API, Key: "test", Name: "legacy", OtherSettings: `{}`}).Error)
+						require.NoError(t, table.Create(&legacyChannel{
+							Id: 7, Type: constant.ChannelTypeSub2API, Key: "test", Name: "legacy", OtherSettings: `{}`,
+							SignatureRecording: true, SignatureBindingID: 11, SignatureVersion: 1,
+						}).Error)
 					}
 					require.NoError(t, db.AutoMigrate(&Channel{}))
 					if mode == "fresh" {
 						require.NoError(t, db.Create(&Channel{Id: 7, Type: constant.ChannelTypeSub2API, Key: "test", Name: "new"}).Error)
 					}
 					require.NoError(t, db.First(&channel, 7).Error)
-					assert.Equal(t, ClaudeSignatureCapture{}, channel.ClaudeSignatureCapture)
-					config := ClaudeSignatureCapture{Recording: true, BindingID: 11, Version: 1}
+					if mode == "upgrade" {
+						assert.Equal(t, ClaudeSignatureCapture{Recording: true, BindingID: 11, Version: 1}, channel.ClaudeSignatureCapture)
+					} else {
+						assert.Equal(t, ClaudeSignatureCapture{}, channel.ClaudeSignatureCapture)
+					}
+					config := ClaudeSignatureCapture{Recording: true, CheckV2Freshness: true, BindingID: 11, Version: 2}
 					require.NoError(t, UpdateClaudeSignatureCapture(t.Context(), 7, config))
 					require.NoError(t, UpdateClaudeSignatureCapture(t.Context(), 7, config))
 					require.NoError(t, db.Model(&Channel{}).Where("id=?", 7).Updates(Channel{Name: "edited", OtherSettings: `{"normal_edit":true}`}).Error)
@@ -261,7 +271,11 @@ func TestClaudeSignatureCaptureChannelMigration(t *testing.T) {
 					assert.Equal(t, config, channel.ClaudeSignatureCapture)
 					assert.Equal(t, "edited", channel.Name)
 					assert.Equal(t, `{"normal_edit":true}`, channel.OtherSettings)
-					assert.Error(t, UpdateClaudeSignatureCapture(t.Context(), 7, ClaudeSignatureCapture{BindingID: 11, Version: 1}))
+					assert.Error(t, UpdateClaudeSignatureCapture(t.Context(), 7, ClaudeSignatureCapture{Recording: true, BindingID: 11, Version: 2}))
+					config.CheckV2Freshness, config.Version = false, 3
+					require.NoError(t, UpdateClaudeSignatureCapture(t.Context(), 7, config))
+					require.NoError(t, db.First(&channel, 7).Error)
+					assert.Equal(t, config, channel.ClaudeSignatureCapture)
 				})
 			}
 		})
