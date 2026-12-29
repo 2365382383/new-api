@@ -554,6 +554,7 @@ export function parseTaskResult() { return {}; }
 			Description   jsplugin.LocalizedText               `json:"description"`
 			Icon          string                               `json:"icon"`
 			BaseURL       string                               `json:"baseUrl"`
+			Models        []string                             `json:"models"`
 			ChannelTypes  []int                                `json:"channelTypes"`
 			Upstreams     []string                             `json:"upstreams"`
 			UsageSchema   map[string]jsplugin.UsageFieldSchema `json:"usageSchema"`
@@ -573,6 +574,7 @@ export function parseTaskResult() { return {}; }
 		assert.Equal(t, []string{"usage-options-model"}, option.UsageProfiles[0].Models)
 		assert.Equal(t, "count", option.UsageProfiles[0].Schema["image_count"].Unit)
 		assert.Equal(t, "text:UO", option.Icon)
+		assert.Equal(t, []string{"usage-options-model"}, option.Models)
 		assert.Equal(t, []int{1990, 1991}, option.ChannelTypes)
 		assert.Equal(t, []string{"vendor", "new_api"}, option.Upstreams, "the New API channel form lists only plugins declaring new_api")
 		assert.Equal(t, "http://localhost:9000", option.BaseURL, "the drawer prefills the normalized plugin default")
@@ -612,6 +614,7 @@ export function parseBalance() { return {unlimited: true}; }
 		Success bool `json:"success"`
 		Data    []struct {
 			Key                string                 `json:"key"`
+			Models             []string               `json:"models"`
 			ChannelConfig      json.RawMessage        `json:"channelConfig"`
 			KeyHint            jsplugin.LocalizedText `json:"keyHint"`
 			CheckKey           bool                   `json:"checkKey"`
@@ -635,6 +638,7 @@ export function parseBalance() { return {unlimited: true}; }
 			assert.True(t, option.ResponsesWebsocket)
 		case "caps-bare":
 			found++
+			assert.Equal(t, []string{}, option.Models)
 			assert.Equal(t, "null", string(option.ChannelConfig))
 			assert.Nil(t, option.KeyHint)
 			assert.False(t, option.CheckKey)

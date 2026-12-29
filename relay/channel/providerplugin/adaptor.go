@@ -86,6 +86,19 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 	}
 }
 
+func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
+	if info.RelayMode == relayconstant.RelayModeImagesEdits && advancedcustom.UsesFormRequest(c, info) {
+		err := relaycommon.CheckMultipartParamOverride(request, info)
+		if rejection, ok := relaycommon.AsParamOverrideReturnError(err); ok {
+			return nil, relaycommon.NewAPIErrorFromParamOverride(rejection)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return a.Adaptor.ConvertImageRequest(c, info, request)
+}
+
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	requestURL, err := a.Adaptor.GetRequestURL(info)
 	if err != nil || a.credential == nil || len(a.credential.Query) == 0 {

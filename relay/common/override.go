@@ -87,6 +87,8 @@ type ParamOperation struct {
 	To         string               `json:"to,omitempty"`
 	Conditions []ConditionOperation `json:"conditions,omitempty"` // 条件列表
 	Logic      string               `json:"logic,omitempty"`      // AND, OR (默认OR)
+
+	ApplyToMultipart bool `json:"apply_to_multipart,omitempty"`
 }
 
 type ParamOverrideReturnError struct {
@@ -213,6 +215,25 @@ func buildLegacyParamOverride(paramOverride map[string]any) map[string]any {
 		legacy[key] = value
 	}
 	return legacy
+}
+
+// CheckMultipartParamOverride guards an edit using its parsed request
+// fields. Opted-in rejections run before file conversion. Normal override
+// mutations are left to the JSON relay path.
+func CheckMultipartParamOverride(request any, info *RelayInfo) error {
+	operations, _ := tryParseOperations(getParamOverrideMap(info))
+	guards := slices.DeleteFunc(operations, func(operation ParamOperation) bool {
+		return operation.Mode != "return_error" || !operation.ApplyToMultipart
+	})
+	if len(guards) == 0 {
+		return nil
+	}
+	payload, err := common.Marshal(request)
+	if err != nil {
+		return err
+	}
+	_, err = applyOperations(ojson.NewDoc(payload), guards, BuildParamOverrideContext(info))
+	return err
 }
 
 func ApplyParamOverrideWithRelayInfo(jsonData []byte, info *RelayInfo) ([]byte, error) {
@@ -637,6 +658,7 @@ func tryParseOperations(paramOverride map[string]any) ([]ParamOperation, bool) {
 		if keepOrigin, ok := opMap["keep_origin"].(bool); ok {
 			operation.KeepOrigin = keepOrigin
 		}
+		operation.ApplyToMultipart, _ = opMap["apply_to_multipart"].(bool)
 		if from, ok := opMap["from"].(string); ok {
 			operation.From = from
 		}
